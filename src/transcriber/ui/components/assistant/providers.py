@@ -12,6 +12,7 @@ from transcriber.assistant.ollama_client import (
     OllamaCancelled,
     OllamaClient,
     OllamaError,
+    normalize_ollama_url_input,
 )
 from transcriber.assistant.prompt_library import AGENT_EXECUTION_CONTRACT
 from transcriber.opencode.acp_client import OpenCodeACPClient
@@ -462,7 +463,11 @@ class AssistantProviderMixin:
         if getattr(self, "_shutting_down", False) or self._worker_active:
             return
         try:
-            client = OllamaClient(self.ollama_url.text().strip())
+            current_url = normalize_ollama_url_input(self.ollama_url.text())
+            self.ollama_url.setText(current_url)
+            if self.settings_store:
+                self.settings_store.update(ollama_base_url=current_url)
+            client = OllamaClient(current_url)
         except ValueError as exc:
             self.ollama_help.setText(str(exc))
             self.composer.set_status(str(exc), error=True)
@@ -472,7 +477,7 @@ class AssistantProviderMixin:
             connected=self._ollama_connected, active_model=self._ollama_model,
             connecting=True, provider="ollama",
         )
-        self.ollama_help.setText("Checking the local Ollama server and installed models…")
+        self.ollama_help.setText(f"Checking Ollama at {client.base_url}…")
         self.composer.set_status("Looking for models installed in Ollama…")
         cancellation = OllamaCancellation()
         self._ollama_refresh_cancellation = cancellation
@@ -502,7 +507,8 @@ class AssistantProviderMixin:
         self._ollama_model = ""
         self.ollama_client = None
         self.ollama_help.setText(
-            "Ollama could not be reached. Check the server URL, then use Retry connection."
+            f"Ollama at {self.ollama_url.text()} could not be reached. "
+            "Check the host address, Ollama LAN binding, and firewall rules, then retry."
         )
         self.composer.set_status(f"Ollama is unavailable: {message}", error=True)
         self.composer.set_provider_ready(False)
@@ -653,7 +659,10 @@ class AssistantProviderMixin:
             self._session_requested_ollama_model = requested_model
             return
         try:
-            current_url = self.ollama_url.text().strip()
+            current_url = normalize_ollama_url_input(self.ollama_url.text())
+            self.ollama_url.setText(current_url)
+            if self.settings_store:
+                self.settings_store.update(ollama_base_url=current_url)
             if (
                 self.ollama_client is not None
                 and self._ollama_connected

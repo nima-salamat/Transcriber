@@ -7,6 +7,7 @@ performed by callers from a worker thread, never from the Qt GUI thread.
 from __future__ import annotations
 
 import http.client
+import ipaddress
 import json
 import socket
 import ssl
@@ -151,7 +152,39 @@ class OllamaClient:
             raise ValueError("Ollama URL must not contain credentials, a query, or a fragment.")
         if parsed.path not in {"", "/"}:
             raise ValueError("Enter the Ollama server base URL without an API path.")
+        try:
+            hostname = parsed.hostname
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError(f"Ollama URL contains an invalid host or port: {exc}") from exc
+        if not hostname:
+            raise ValueError("Enter a valid Ollama host name or IP address.")
+        if port is not None and port < 1:
+            raise ValueError("Ollama port must be between 1 and 65535.")
+        if port is None:
+            # Ollama's standard HTTP API port is 11434. HTTPS deployments usually
+            # sit behind a TLS reverse proxy on the standard 443 port.
+            default_port = 11434 if parsed.scheme == "http" else 443
+            base_url = f"{parsed.scheme}://{parsed.netloc}:{default_port}"
         return base_url
+
+    @staticmethod
+    def _remote_connection_hint(base_url: str) -> str:
+        hostname = (urlsplit(base_url).hostname or "").casefold()
+        is_loopback = hostname == "localhost"
+        try:
+            is_loopback = is_loopback or ipaddress.ip_address(hostname).is_loopback
+        except ValueError:
+            pass
+        if is_loopback:
+            return "Start Ollama and verify its URL."
+        return (
+            "For a remote Ollama server, set OLLAMA_HOST=0.0.0.0:11434 on the "
+            "Ollama computer, restart Ollama, and allow inbound TCP 11434 through "
+            "that computer's firewall from your trusted LAN. Check that both "
+            "computers can reach each other. Ollama's API has no built-in "
+            "authentication; do not expose this port to the public internet."
+        )
 
     def _open(
         self,
@@ -213,14 +246,16 @@ class OllamaClient:
             if cancellation and cancellation.cancelled:
                 raise OllamaCancelled("Ollama request was cancelled.") from exc
             raise OllamaError(
-                f"Ollama request to {request.full_url} timed out after {request_timeout:g}s."
+                f"Ollama request to {request.full_url} timed out after "
+                f"{request_timeout:g}s. {self._remote_connection_hint(self.base_url)}"
             ) from exc
         except (OSError, http.client.HTTPException, ssl.SSLError) as exc:
             if cancellation and cancellation.cancelled:
                 raise OllamaCancelled("Ollama request was cancelled.") from exc
             raise OllamaError(
                 f"Cannot reach Ollama at {self.base_url} while requesting "
-                f"{request.full_url} ({exc}). Start Ollama and verify its URL."
+                f"{request.full_url} ({exc}). "
+                f"{self._remote_connection_hint(self.base_url)}"
             ) from exc
         finally:
             if not succeeded and connection is not None:
@@ -503,3 +538,19 @@ class OllamaClient:
                 if key in final
             },
         }
+
+
+def normalize_ollama_url_input(value: str) -> str:
+    """Normalize a user-entered Ollama host, IP, or absolute server URL.
+
+    Bare hosts such as 192.168.1.20:11434 are treated as HTTP endpoints.
+    The client itself remains strict and always receives an absolute URL.
+    """
+    raw = str(value or "").strip()
+    if not raw:
+        raise ValueError("Enter an Ollama server IP address or URL.")
+    if raw.startswith("//"):
+        raw = raw[2:]
+    if "://" not in raw:
+        raw = f"http://{raw}"
+    return OllamaClient._normalize_base_url(raw)

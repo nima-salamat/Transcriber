@@ -5,6 +5,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from transcriber.assistant.ollama_client import normalize_ollama_url_input
 from transcriber.ui.components.prompt_library_dialog import PromptLibraryDialog
 from transcriber.ui.workers import FunctionWorker
 
@@ -73,12 +74,18 @@ class AssistantVoiceMixin:
             self.settings_store.update(voice_asr_model=str(self.voice_asr_combo.currentData() or ""))
 
     def _provider_base_url_changed(self):
-        new_url = str(self.ollama_url.text() or "").strip().rstrip("/")
+        try:
+            new_url = normalize_ollama_url_input(self.ollama_url.text())
+        except ValueError as exc:
+            self.ollama_help.setText(str(exc))
+            self.composer.set_status(str(exc), error=True)
+            return
         old_url = (
             self.ollama_client.base_url
             if self.ollama_client is not None else
             self.settings_store.settings.ollama_base_url if self.settings_store else ""
         )
+        self.ollama_url.setText(new_url)
         if self.settings_store:
             normalized = self.settings_store.update(ollama_base_url=new_url)
             new_url = normalized.ollama_base_url

@@ -432,7 +432,11 @@ class AssistantPanel(QWidget, AssistantSessionMixin, AssistantProviderMixin, Ass
             self.settings_store.settings.ollama_base_url
             if self.settings_store else "http://127.0.0.1:11434"
         )
-        self.ollama_url.setPlaceholderText("http://127.0.0.1:11434")
+        self.ollama_url.setPlaceholderText("http://127.0.0.1:11434 or 192.168.1.50:11434")
+        self.ollama_url.setToolTip(
+            "Use localhost for this computer, or enter the IP/hostname of another "
+            "computer running Ollama (port 11434 by default)."
+        )
         self.ollama_url.editingFinished.connect(self._provider_base_url_changed)
         ollama_url_row.addWidget(self.ollama_url, 1)
         self.refresh_ollama_button = QPushButton("Refresh")
@@ -442,7 +446,10 @@ class AssistantPanel(QWidget, AssistantSessionMixin, AssistantProviderMixin, Ass
         ollama_url_row.addWidget(self.refresh_ollama_button)
         ollama_layout.addLayout(ollama_url_row)
         self.ollama_help = QLabel(
-            "Connects to the local Ollama API. Install models with ollama pull <model> first."
+            "Use 127.0.0.1 for this PC or enter another computer's IP/hostname "
+            "(for example, 192.168.1.50:11434). Remote Ollama must listen on the "
+            "LAN and allow TCP port 11434 through its firewall. See "
+            "docs/OLLAMA_NETWORK.md. Use trusted networks only."
         )
         self.ollama_help.setObjectName("Muted")
         self.ollama_help.setWordWrap(True)
