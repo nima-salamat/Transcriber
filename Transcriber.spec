@@ -80,7 +80,7 @@ _write_icon_from_svg(
 # automatically, so collect it alongside Transcriber's own static assets.
 datas = collect_data_files("transcriber")
 datas += collect_data_files("faster_whisper")
-hiddenimports = collect_submodules("transcriber")
+hiddenimports = collect_submodules("transcriber") + collect_submodules("keyring")
 
 a = Analysis(
     [str(SOURCE / "transcriber" / "__main__.py")],

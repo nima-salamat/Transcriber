@@ -65,6 +65,8 @@ class AppSettings:
     assistant_agent_mode: bool = True
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = ""
+    custom_api_base_url: str = "http://127.0.0.1:8000/v1"
+    custom_api_model: str = ""
     ollama_keep_alive: str = "30m"
     voice_silence_seconds: float = 1.5
     voice_auto_sleep_seconds: int = 30
@@ -139,8 +141,12 @@ class AppSettings:
         self.wake_phrase = " ".join(str(self.wake_phrase or "transcriber").split())[:80]
         self.voice_asr_model = str(self.voice_asr_model or "").strip()[:256]
         self.chat_provider = str(self.chat_provider or "opencode").strip().casefold()
-        if self.chat_provider not in {"opencode", "ollama"}:
+        if self.chat_provider not in {"opencode", "ollama", "custom"}:
             self.chat_provider = "opencode"
+        self.custom_api_base_url = str(
+            self.custom_api_base_url or "http://127.0.0.1:8000/v1"
+        ).strip()[:1024]
+        self.custom_api_model = str(self.custom_api_model or "").strip()[:256]
         self.ollama_base_url = str(self.ollama_base_url or "http://127.0.0.1:11434").strip().rstrip("/")[:512]
         if not self.ollama_base_url.startswith(("http://", "https://")):
             self.ollama_base_url = "http://127.0.0.1:11434"

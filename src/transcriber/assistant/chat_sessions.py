@@ -68,7 +68,7 @@ class ChatSessionStore:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
             provider = str(item.get("provider") or "ollama")
-            if provider not in {"ollama", "opencode"}:
+            if provider not in {"ollama", "opencode", "custom"}:
                 provider = "ollama"
             sessions.append({
                 "id": str(item["id"])[:80],
@@ -153,8 +153,8 @@ class ChatSessionStore:
         metadata: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         selected_provider = str(provider or "ollama").casefold()
-        if selected_provider not in {"ollama", "opencode"}:
-            raise ValueError("Chat provider must be ollama or opencode.")
+        if selected_provider not in {"ollama", "opencode", "custom"}:
+            raise ValueError("Chat provider must be ollama, opencode or custom.")
         with self._lock:
             now = _now()
             item = {
