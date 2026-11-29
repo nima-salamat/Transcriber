@@ -54,15 +54,12 @@ class AssistantSessionMixin:
         active = self.session_store.get_session(self._active_session_id) or {}
         title = self._session_title()
         provider = active.get("provider") or self._chat_provider
-        provider_label = "Ollama" if provider == "ollama" else "OpenCode"
-        model = (
-            self._ollama_model if provider == "ollama"
-            else self._opencode_model or "provider default"
-        )
+        provider_label = "Ollama" if provider == "ollama" else "Custom API" if provider == "custom" else "OpenCode"
+        model = self._ollama_model if provider == "ollama" else self._custom_api_model if provider == "custom" else self._opencode_model or "provider default"
         connected = self._chat_is_connected()
         state = "Connected" if connected else "Connecting" if self._worker_active else "Disconnected"
-        subtitle = f"{provider_label} · {model} · {state}"
-        workspace = str(self.project_dir) if provider == "opencode" else str(self.ollama_url.text())
+        subtitle = f"{provider_label} · {model or 'provider default'} · {state}"
+        workspace = str(self.project_dir) if provider == "opencode" else str(self.ollama_url.text()) if provider == "ollama" else str(self.custom_api_url.text())
         self.session_title_label.setText(title)
         self.session_subtitle_label.setText(subtitle)
         self.conversation_header.set_conversation(title, subtitle, workspace)
@@ -179,7 +176,7 @@ class AssistantSessionMixin:
                 self._restore_active_opencode_session()
             else:
                 self._auto_connect_provider()
-        else:
+        elif self._chat_provider == "ollama":
             requested_model = self._session_requested_ollama_model
             model_index = self.model_combo.findData(self._ollama_model)
             if (
@@ -193,6 +190,12 @@ class AssistantSessionMixin:
                 self.model_combo.blockSignals(False)
                 self.composer.set_provider_ready(True)
                 self.activity_label.setText(f"Ready · {self._ollama_model}")
+            else:
+                self._auto_connect_provider()
+        else:
+            if self._custom_api_connected and self._custom_api_model == self.custom_api_model_input.text().strip():
+                self.composer.set_provider_ready(True)
+                self.activity_label.setText(f"Ready · Custom API · {self._custom_api_model}")
             else:
                 self._auto_connect_provider()
 

@@ -135,6 +135,7 @@ class ModelPicker(QFrame):
         self.provider_combo.setObjectName("AssistantProviderSelect")
         self.provider_combo.addItem("OpenCode", "opencode")
         self.provider_combo.addItem("Ollama", "ollama")
+        self.provider_combo.addItem("Custom API", "custom")
         self.provider_combo.setCurrentIndex(max(0, self.provider_combo.findData(self._provider)))
         popup_layout.addWidget(self.provider_combo)
 
@@ -210,7 +211,10 @@ class ModelPicker(QFrame):
         self._provider = provider
         model = str(self.model_combo.currentText() or "").strip()
         if not model or self.model_combo.currentData() in (None, ""):
-            model = "Ollama" if provider == "ollama" else "OpenCode"
+            model = (
+                "Ollama" if provider == "ollama" else
+                "Custom API" if provider == "custom" else "OpenCode"
+            )
         # Keep the model name as the only label; the up-chevron communicates
         # that the selector expands. The tooltip retains the full unabridged name.
         self.button.setToolTip(f"{provider.title()} · {model}. Open model selector.")
@@ -235,7 +239,7 @@ class ModelPicker(QFrame):
             self._provider = str(provider)
         self._active_model = str(active_model or "")
         selected = str(self.model_combo.currentData() or "")
-        if self._provider == "ollama":
+        if self._provider in {"ollama", "custom"}:
             matches_active = (
                 self._connected and bool(selected) and selected == self._active_model
             )
@@ -285,7 +289,7 @@ class ModelPicker(QFrame):
             not self._busy
             and not connecting
             and not matches_active
-            and self._provider in {"opencode", "ollama"}
+            and self._provider in {"opencode", "ollama", "custom"}
         )
         self.disconnect_button.setVisible(bool(connected))
         self.disconnect_button.setEnabled(bool(connected) and not connecting and not self._busy)

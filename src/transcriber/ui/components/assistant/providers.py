@@ -7,6 +7,8 @@ import threading
 
 from PySide6.QtCore import QTimer
 
+from transcriber.assistant.custom_openai_client import CustomOpenAIClient
+from transcriber.assistant.credentials import store_custom_api_token
 from transcriber.assistant.ollama_client import (
     OllamaCancellation,
     OllamaCancelled,
@@ -164,31 +166,38 @@ class AssistantProviderMixin:
     def _chat_is_connected(self) -> bool:
         if self._chat_provider == "ollama":
             return bool(self._ollama_connected and self.ollama_client)
+        if self._chat_provider == "custom":
+            return bool(self._custom_api_connected and self.custom_api_client)
         return bool(self.client and self.client.connected)
 
     def _apply_provider_ui(self):
         ollama = self._chat_provider == "ollama"
+        custom = self._chat_provider == "custom"
+        opencode = not ollama and not custom
         connected = self._chat_is_connected()
-        active_model = self._ollama_model if ollama else self._opencode_model
+        active_model = self._ollama_model if ollama else self._custom_api_model if custom else self._opencode_model
         selected_model = str(self.model_combo.currentData() or "").strip()
-        same_model = (
-            (not selected_model and not active_model)
-            or (bool(selected_model) and selected_model == active_model)
-        )
-        provider_ready = connected and same_model and (
-            not ollama or bool(selected_model and selected_model == self._ollama_model)
-        )
-
-        self.project_card.setVisible(not ollama)
+        same_model = (not selected_model and not active_model) or (bool(selected_model) and selected_model == active_model)
+        if ollama:
+            provider_ready = connected and bool(selected_model and selected_model == self._ollama_model)
+        elif custom:
+            provider_ready = connected and bool(self.custom_api_model_input.text().strip() == self._custom_api_model)
+        else:
+            provider_ready = connected and same_model
+        self.project_card.setVisible(opencode)
         self.ollama_controls.setVisible(ollama)
+        self.custom_api_controls.setVisible(custom)
         self.ollama_url.setEnabled(ollama and not self._worker_active)
         self.refresh_ollama_button.setEnabled(ollama and not self._worker_active)
+        for field in (self.custom_api_url, self.custom_api_model_input, self.custom_api_token):
+            field.setEnabled(custom and not self._worker_active)
         self.composer.set_provider_ready(provider_ready)
         turn_active = bool(getattr(self, "_agent_turn_active", False))
         stop_requested = bool(getattr(self, "_stop_requested", False))
         connection_cancellable = bool(
             getattr(self, "_model_load_cancellation", None)
             or getattr(self, "_ollama_refresh_cancellation", None)
+            or getattr(self, "_custom_api_cancellation", None)
         )
         self.composer.set_busy(
             self._worker_active,
@@ -206,6 +215,12 @@ class AssistantProviderMixin:
         if ollama:
             model_available = self.ollama_model_combo.count() > 1
             self.ollama_model_combo.setEnabled(model_available and not self._worker_active)
+        elif custom:
+            self.model_combo.blockSignals(True)
+            self.model_combo.clear()
+            self.model_combo.addItem(self._custom_api_model or "Set model in Custom API settings", self._custom_api_model)
+            self.model_combo.blockSignals(False)
+            self.model_combo.setEnabled(False)
         else:
             model_available = bool(
                 self.client and any(
@@ -225,6 +240,7 @@ class AssistantProviderMixin:
         if connected:
             state_text = (
                 f"Connected · {self._ollama_model}" if ollama
+                else f"Connected · {self._custom_api_model}" if custom
                 else f"Connected · {self._opencode_model or 'OpenCode default'}"
             )
             self.connection_state.setText(state_text)
@@ -239,7 +255,7 @@ class AssistantProviderMixin:
         self.connection_state.style().polish(self.connection_state)
 
         if hasattr(self, "conversation_header"):
-            provider_name = "Ollama" if ollama else "OpenCode"
+            provider_name = "Ollama" if ollama else "Custom API" if custom else "OpenCode"
             model_name = active_model or "provider default"
             state_name = (
                 "Connected" if connected
@@ -247,7 +263,7 @@ class AssistantProviderMixin:
                 else "Disconnected"
             )
             subtitle = f"{provider_name} · {model_name} · {state_name}"
-            workspace = str(self.project_dir) if not ollama else str(self.ollama_url.text())
+            workspace = str(self.project_dir) if opencode else str(self.ollama_url.text()) if ollama else str(self.custom_api_url.text())
             self.conversation_header.set_conversation(
                 self._session_title(), subtitle, workspace
             )
@@ -260,10 +276,16 @@ class AssistantProviderMixin:
         self._auto_connect_pending = True
         self.composer.set_status(
             "Connecting to Ollama…" if self._chat_provider == "ollama"
+            else "Connecting to Custom API…" if self._chat_provider == "custom"
             else "Connecting to OpenCode…"
         )
         if self._chat_provider == "ollama":
             self.refresh_ollama_models()
+        elif self._chat_provider == "custom":
+            if self.custom_api_model_input.text().strip():
+                self.connect_custom_api()
+            else:
+                self.composer.set_status("Enter a Custom API URL and model ID in Assistant settings.")
         elif self.client and self.client.connected:
             self._restore_active_opencode_session()
         else:
@@ -299,6 +321,9 @@ class AssistantProviderMixin:
         if self._chat_provider == "ollama":
             self._auto_connect_pending = not self._ollama_connected
             self.refresh_ollama_models()
+            return
+        if self._chat_provider == "custom":
+            self.connect_custom_api()
             return
         client = self.client
         if not client or not client.connected or not client.session_id:
@@ -611,12 +636,13 @@ class AssistantProviderMixin:
             return
         if self._chat_provider == "ollama":
             if not str(self.model_combo.currentData() or "").strip():
-                # A failed first connection may leave an empty placeholder in the list.
-                # Re-discover installed models before deciding that Connect cannot proceed.
                 self._auto_connect_pending = True
                 self.refresh_ollama_models()
                 return
             self.connect_ollama()
+            return
+        if self._chat_provider == "custom":
+            self.connect_custom_api()
             return
         if not self.client or not self.client.connected:
             self.connect_opencode()
@@ -638,7 +664,222 @@ class AssistantProviderMixin:
                 self._auto_connect_pending = True
                 self.refresh_ollama_models()
             return
+        if self._chat_provider == "custom":
+            self.connect_custom_api()
+            return
         self.connect_opencode()
+
+    def _custom_api_configuration_changed(self):
+        base_url=str(self.custom_api_url.text() or "").strip()
+        model=str(self.custom_api_model_input.text() or "").strip()
+        token=str(self.custom_api_token.text() or "").strip()
+        if self.settings_store:
+            self.settings_store.update(custom_api_base_url=base_url,custom_api_model=model)
+        normalized=""
+        if base_url:
+            try:
+                normalized=CustomOpenAIClient.normalize_base_url(base_url)
+            except ValueError:
+                pass
+        current=self.custom_api_client
+        if current and normalized==current.base_url and current.api_token==token and self._custom_api_model==model:
+            return
+        self._custom_api_connected=False
+        self.custom_api_client=None
+        self._custom_api_model=""
+        self.composer.set_provider_ready(False)
+        self.composer.set_connection_state(connected=False,connecting=False,provider="custom")
+        self.custom_api_help.setText("Custom API settings changed. Press Connect to verify the server and model.")
+        self._apply_provider_ui()
+
+    def connect_custom_api(self):
+        if getattr(self,"_shutting_down",False) or self._worker_active:
+            return
+        model=str(self.custom_api_model_input.text() or "").strip()
+        token=str(self.custom_api_token.text() or "").strip()
+        try:
+            base_url=CustomOpenAIClient.normalize_base_url(self.custom_api_url.text())
+            if not model:
+                raise ValueError("Enter the exact model ID in Custom API settings.")
+            client=CustomOpenAIClient(base_url,token,timeout=90.0)
+        except ValueError as exc:
+            self.custom_api_help.setText(str(exc))
+            self.composer.set_status(str(exc),error=True)
+            return
+        self.custom_api_url.setText(base_url)
+        if self.settings_store:
+            self.settings_store.update(custom_api_base_url=base_url,custom_api_model=model)
+        saved,warning=store_custom_api_token(token)
+        self._custom_api_token_storage_warning=warning if not saved else ""
+        self.custom_api_client=client
+        self._custom_api_model=model
+        cancellation=OllamaCancellation()
+        self._custom_api_cancellation=cancellation
+        self._worker_active=True
+        self._connection_busy=True
+        self.composer.set_connection_state(connected=False,active_model=model,connecting=True,provider="custom")
+        self.connection_state.setText("Connecting…")
+        self.connection_state.setProperty("state","connecting")
+        self.composer.set_status(f"Connecting to Custom API · {model}…")
+        self.composer.set_busy(True,stoppable=True)
+        self.custom_api_help.setText(warning or "Checking the OpenAI-compatible API and credentials…")
+        def connect(_emit):
+            cancellation.raise_if_cancelled()
+            available=client.list_models(cancellation=cancellation)
+            cancellation.raise_if_cancelled()
+            return {"model":model,"available_models":available}
+        worker=FunctionWorker(connect)
+        worker.signals.result.connect(self.signals.custom_api_ready.emit)
+        worker.signals.error.connect(self.signals.custom_api_error.emit)
+        worker.signals.finished.connect(self._worker_finished)
+        self.thread_pool.start(worker)
+
+    def _on_custom_api_ready(self,result):
+        cancellation=self._custom_api_cancellation
+        if getattr(self,"_shutting_down",False):
+            self._custom_api_cancellation=None
+            return
+        if cancellation is not None and cancellation.cancelled:
+            self._connection_busy=False
+            self._custom_api_cancellation=None
+            self._stop_requested=False
+            self.composer.set_status("Custom API connection cancelled.")
+            self._apply_provider_ui()
+            return
+        self._connection_busy=False
+        self._custom_api_cancellation=None
+        self._custom_api_connected=True
+        self._custom_api_model=str(result.get("model") or self.custom_api_model_input.text()).strip()
+        self._custom_api_available_models=list(result.get("available_models") or [])
+        message=f"Connected to {self.custom_api_client.base_url}. Model: {self._custom_api_model}."
+        if self._custom_api_token_storage_warning:
+            message+=" "+self._custom_api_token_storage_warning
+        self.custom_api_help.setText(message)
+        self.connection_state.setText(f"Connected · {self._custom_api_model}")
+        self.connection_state.setProperty("state","connected")
+        self.connection_state.style().unpolish(self.connection_state)
+        self.connection_state.style().polish(self.connection_state)
+        self.composer.set_status(f"Ready · Custom API · {self._custom_api_model}")
+        self.composer.set_connection_state(connected=True,active_model=self._custom_api_model,provider="custom")
+        self._apply_provider_ui()
+
+    def _on_custom_api_error(self,message):
+        cancellation=self._custom_api_cancellation
+        self._custom_api_cancellation=None
+        if getattr(self,"_shutting_down",False):
+            return
+        if cancellation is not None and cancellation.cancelled:
+            self._connection_busy=False
+            self._stop_requested=False
+            self.composer.set_status("Custom API operation cancelled.")
+            self._apply_provider_ui()
+            return
+        is_turn=bool(getattr(self,"_agent_turn_active",False))
+        self._connection_busy=False
+        self.custom_api_help.setText(f"Custom API error: {message}")
+        self.composer.set_status(f"Custom API error: {message}",error=True)
+        self.status_message.emit(f"Custom API: {message}")
+        if is_turn:
+            self._finish_assistant_stream("Error")
+        else:
+            self._custom_api_connected=False
+            self.custom_api_client=None
+            self._custom_api_model=""
+            self.connection_state.setText("Custom API unavailable")
+            self.connection_state.setProperty("state","error")
+            self.connection_state.style().unpolish(self.connection_state)
+            self.connection_state.style().polish(self.connection_state)
+        self._apply_provider_ui()
+        if self._start_voice_after_connect:
+            self._start_voice_after_connect=False
+            self._voice_conversation_mode=False
+            self.voice_chat_button.setEnabled(True)
+            self._set_voice_activity("Voice chat could not start · check the Custom API connection",stage="error")
+
+    def _send_custom_api_prompt(self,prompt: str):
+        client=self.custom_api_client
+        model=str(self.custom_api_model_input.text() or self._custom_api_model).strip()
+        if not self._custom_api_connected or client is None:
+            self._append_message("system","Connect the Custom API provider before sending a message.")
+            self.status_message.emit("Custom API is disconnected")
+            return
+        if not model:
+            self.composer.set_status("Enter a model ID in Custom API settings.",error=True)
+            return
+        try:
+            prompt_context=self.prompt_library.context_for_request(prompt)
+        except (OSError,ValueError) as exc:
+            self.composer.set_status(f"Could not load assistant instructions: {exc}",error=True)
+            return
+        system_prompt=(
+            "You are the AI assistant inside Transcriber. Answer in the same language "
+            "as the user's message. Be accurate, direct and practical. Do not claim to "
+            "perform actions on the user's computer; Custom API has no local Agent tools."
+        )
+        if prompt_context:
+            system_prompt+="\n\nTranscriber context and instructions:\n"+prompt_context
+        history=[
+            {"role":str(item.get("role") or ""),"content":str(item.get("content") or "")}
+            for item in self._ollama_messages
+            if isinstance(item,dict) and item.get("role") in {"user","assistant","system"}
+            and isinstance(item.get("content"),(str,type(None)))
+        ]
+        if history and history[0].get("role")=="system":
+            history[0]={"role":"system","content":system_prompt}
+        else:
+            history.insert(0,{"role":"system","content":system_prompt})
+        history.append({"role":"user","content":prompt})
+        if len(history)>41:
+            history=[history[0],*history[-40:]]
+        self._ollama_messages=history
+        self._worker_active=True
+        self._agent_turn_active=True
+        self._stop_requested=False
+        self.composer.set_busy(True,stoppable=True)
+        self.new_chat_button.setEnabled(True)
+        if self.voice_agent is not None and self.voice_agent.mode=="processing":
+            self._resume_voice_after_prompt=True
+            self._set_voice_activity(f"Sending your command to Custom API · {model}…",stage="sending")
+        self._streaming_index=None
+        self.stop_button.setEnabled(True)
+        self.activity_label.setText(f"Generating response · {model}")
+        self._append_message("user",prompt)
+        self.prompt.clear()
+        self._begin_assistant_stream("Thinking")
+        cancellation=OllamaCancellation()
+        self._custom_api_cancellation=cancellation
+        def generate(emit):
+            try:
+                answer=client.chat(model,history,cancellation=cancellation,on_chunk=emit)
+                cancellation.raise_if_cancelled()
+                return {"messages":[*history,{"role":"assistant","content":answer}],"cancelled":False,"model":model}
+            except OllamaCancelled:
+                return {"messages":history,"cancelled":True,"model":model}
+        worker=FunctionWorker(generate)
+        worker.signals.progress.connect(self.signals.ollama_chunk.emit)
+        worker.signals.result.connect(self.signals.custom_api_complete.emit)
+        worker.signals.error.connect(self.signals.custom_api_error.emit)
+        worker.signals.finished.connect(self._agent_turn_worker_finished)
+        self.thread_pool.start(worker)
+
+    def _on_custom_api_complete(self,result):
+        self._ollama_messages=list(result.get("messages") or self._ollama_messages)
+        self._custom_api_cancellation=None
+        if getattr(self,"_shutting_down",False):
+            self._finish_assistant_stream("Stopped")
+            self._persist_current_session()
+            return
+        self._schedule_session_persist()
+        if result.get("cancelled"):
+            self._finish_assistant_stream("Stopped")
+            self._append_message("system","Custom API generation was stopped.")
+        else:
+            self._finish_assistant_stream("Done")
+        self.activity_label.setText(f"Custom API response complete · {result.get('model') or self._custom_api_model}")
+        self._persist_current_session()
+        self._refresh_session_list()
+        if self.voice_agent is not None and self._resume_voice_after_prompt:
+            self._set_voice_activity("Custom API response received · preparing to listen again…",stage="response")
 
     def connect_ollama(self):
         if getattr(self, "_shutting_down", False) or self._worker_active:
@@ -868,6 +1109,16 @@ class AssistantProviderMixin:
             )
 
     def disconnect_provider(self):
+        if self._chat_provider == "custom":
+            self._custom_api_connected = False
+            self._custom_api_model = ""
+            self.custom_api_client = None
+            self._custom_api_cancellation = None
+            self.composer.set_provider_ready(False)
+            self.composer.set_status("Disconnected from Custom API.")
+            self.activity_label.setText("Custom API disconnected.")
+            self._apply_provider_ui()
+            return
         if self._chat_provider == "ollama":
             self._connection_busy = False
             self._ollama_connected = False
@@ -1289,6 +1540,9 @@ class AssistantProviderMixin:
         if self._chat_provider == "ollama":
             self._send_ollama_prompt(prompt)
             return
+        if self._chat_provider == "custom":
+            self._send_custom_api_prompt(prompt)
+            return
         if not self.client or not self.client.connected:
             self._append_message("system", "Connect to OpenCode before sending a message.")
             self.status_message.emit("OpenCode is disconnected")
@@ -1381,6 +1635,7 @@ class AssistantProviderMixin:
             cancellation = (
                 getattr(self, "_model_load_cancellation", None)
                 or getattr(self, "_ollama_refresh_cancellation", None)
+                or getattr(self, "_custom_api_cancellation", None)
             )
             if cancellation is None:
                 return
@@ -1396,16 +1651,19 @@ class AssistantProviderMixin:
         self.composer.set_busy(True, stoppable=True)
         self.stop_button.setEnabled(False)
         self._set_inline_agent_status("Stopping")
-        if self._chat_provider == "ollama":
-            cancellation = self._ollama_cancellation
+        if self._chat_provider in {"ollama", "custom"}:
+            cancellation = self._ollama_cancellation if self._chat_provider == "ollama" else self._custom_api_cancellation
             if cancellation is None:
-                self._on_cancel_error(
-                    "No active Ollama cancellation token is attached to this turn."
-                )
+                self._on_cancel_error("No active provider cancellation token is attached to this turn.")
                 return
             cancellation.cancel()
             self.activity_label.setText("Stopping…")
-            self._append_message("system", "Stop requested · no further Agent tools will be started.")
+            self._append_message(
+                "system",
+                "Stop requested · no further Agent tools will be started."
+                if self._chat_provider == "ollama"
+                else "Stop requested · Custom API generation is being cancelled.",
+            )
             return
         if not self.client or not self.client.connected:
             self._on_cancel_error("OpenCode disconnected before the cancel request was sent.")
@@ -1743,6 +2001,7 @@ class AssistantProviderMixin:
             self._agent_turn_active = False
             self._stop_requested = False
             self._ollama_cancellation = None
+            self._custom_api_cancellation = None
             if pending_switch.get("new_chat"):
                 self.new_chat()
             else:
@@ -1763,6 +2022,7 @@ class AssistantProviderMixin:
         self._agent_turn_active = False
         self._stop_requested = False
         self._ollama_cancellation = None
+        self._custom_api_cancellation = None
         self._worker_finished()
 
     def _worker_finished(self):

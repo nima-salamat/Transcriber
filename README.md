@@ -159,6 +159,17 @@ Vosk is the wake detector, not the command transcription model. The wake model a
 The **Prompt library** under **AI Assistant → Settings → Agent instructions** stores editable Markdown instructions. **Copy full prompt pack** copies the actual current contents, rather than only a folder path. For messages sent through Transcriber, the application reads the current coordinator, index and task-relevant specialist files and embeds their contents in requests to OpenCode or the local Ollama model; it does not rely on an external client independently opening Transcriber's AppData directory.
 
 
+### Custom API provider
+
+The third chat provider, **Custom API**, connects to a service implementing the
+OpenAI-compatible Chat Completions API. Open **AI Assistant → Settings → Custom API**
+and enter the server Base URL (for example, `http://192.168.1.50:8000/v1`), exact
+model ID and an optional Bearer token. Press **Connect** and send a message. The
+token is stored in the operating-system credential manager when available and is
+not written to the Transcriber settings file. Custom API uses `/v1/models` and
+`/v1/chat/completions`; Ollama-specific Agent tool calling is not available.
+See [Custom API setup](docs/CUSTOM_API.md).
+
 ### Local Ollama Agent tools
 
 Enable **Agent tools** in the AI Assistant composer to let a local Ollama model request application actions. Available tools are limited to the permissions enabled in **Settings → Agent permissions**. Read-only tools can inspect the current Transcriber workspace, transcript, audio state and subtitle validation. Desktop actions additionally require the separate **Desktop control** permission and a confirmation dialog for each request. The built-in desktop allowlist can open Notepad, Calculator, Explorer, Task Manager, Paint or Windows Terminal; open the Downloads, Documents or Desktop folders; open an existing local path; and open HTTP/HTTPS URLs in the default browser. Windows Settings is available as a preset on Windows.

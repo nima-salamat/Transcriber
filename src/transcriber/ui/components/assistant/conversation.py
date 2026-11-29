@@ -18,11 +18,11 @@ class AssistantConversationMixin:
         title = self._session_title()
         active = self.session_store.get_session(self._active_session_id) or {}
         provider = active.get("provider") or self._chat_provider
-        provider_name = "Ollama" if provider == "ollama" else "OpenCode"
-        model = self._ollama_model if provider == "ollama" else "workspace agent"
+        provider_name = "Ollama" if provider == "ollama" else "Custom API" if provider == "custom" else "OpenCode"
+        model = self._ollama_model if provider == "ollama" else self._custom_api_model if provider == "custom" else "workspace agent"
         state = "Connected" if self._chat_is_connected() else "Disconnected"
         subtitle = f"{provider_name} · {model} · {state}"
-        workspace = str(self.project_dir) if provider == "opencode" else str(self.ollama_url.text())
+        workspace = str(self.project_dir) if provider == "opencode" else str(self.ollama_url.text()) if provider == "ollama" else str(self.custom_api_url.text())
         self.conversation_header.set_conversation(title, subtitle, workspace)
 
     def _append_message(self, role: str, text: str, **metadata):
@@ -60,7 +60,7 @@ class AssistantConversationMixin:
         # Create the new card immediately, before the first provider token arrives.
         self._refresh_chat()
         if self.voice_agent is not None and self.voice_agent.mode == "processing":
-            provider_name = "Ollama" if self._chat_provider == "ollama" else "OpenCode Agent"
+            provider_name = "Ollama" if self._chat_provider == "ollama" else "Custom API" if self._chat_provider == "custom" else "OpenCode Agent"
             self._set_voice_activity(
                 f"Receiving response from {provider_name}…",
                 stage="receiving",

@@ -40,6 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from transcriber.assistant.chat_sessions import ChatSessionStore
+from transcriber.assistant.credentials import load_custom_api_token
 from transcriber.assistant.ollama_client import OllamaClient
 from transcriber.assistant.permissions import DEFAULT_PERMISSIONS, AgentPermission
 from transcriber.assistant.prompt_library import PromptLibrary
@@ -77,6 +78,9 @@ class _AssistantSignals(QObject):
     opencode_followup_started = Signal()
     ollama_complete = Signal(object)
     ollama_error = Signal(str)
+    custom_api_ready = Signal(object)
+    custom_api_error = Signal(str)
+    custom_api_complete = Signal(object)
     ollama_tool_status = Signal(str)
     new_session_ready = Signal(str)
     new_session_error = Signal(str)
@@ -228,6 +232,11 @@ class AssistantPanel(QWidget, AssistantSessionMixin, AssistantProviderMixin, Ass
         self.ollama_client: OllamaClient | None = None
         self._ollama_connected = False
         self._ollama_model = ""
+        self.custom_api_client = None
+        self._custom_api_connected = False
+        self._custom_api_model = ""
+        self._custom_api_cancellation = None
+        self._custom_api_token_storage_warning = ""
         self._opencode_model = ""
         self._session_requested_ollama_model = ""
         self._auto_connect_pending = False
@@ -278,6 +287,9 @@ class AssistantPanel(QWidget, AssistantSessionMixin, AssistantProviderMixin, Ass
         self.signals.opencode_followup_started.connect(self._on_opencode_followup_started)
         self.signals.ollama_complete.connect(self._on_ollama_chat_complete)
         self.signals.ollama_error.connect(self._on_ollama_error)
+        self.signals.custom_api_ready.connect(self._on_custom_api_ready)
+        self.signals.custom_api_error.connect(self._on_custom_api_error)
+        self.signals.custom_api_complete.connect(self._on_custom_api_complete)
         self.signals.ollama_tool_status.connect(self._on_ollama_tool_status)
         self.signals.new_session_ready.connect(self._on_new_session_ready)
         self.signals.new_session_error.connect(self._on_new_session_error)
@@ -456,6 +468,48 @@ class AssistantPanel(QWidget, AssistantSessionMixin, AssistantProviderMixin, Ass
         ollama_layout.addWidget(self.ollama_help)
         self.ollama_controls.setVisible(self._chat_provider == "ollama")
         self.settings_layout.addWidget(self.ollama_controls)
+
+        self.custom_api_controls = QFrame()
+        self.custom_api_controls.setObjectName("AssistantContext")
+        custom_api_layout = QVBoxLayout(self.custom_api_controls)
+        custom_api_layout.setContentsMargins(10, 8, 10, 8)
+        custom_api_layout.setSpacing(7)
+        custom_api_layout.addWidget(QLabel("Custom API base URL"))
+        self.custom_api_url = QLineEdit(
+            self.settings_store.settings.custom_api_base_url if self.settings_store
+            else "http://127.0.0.1:8000/v1"
+        )
+        self.custom_api_url.setPlaceholderText("http://192.168.1.50:8000/v1")
+        self.custom_api_url.setToolTip("OpenAI-compatible API base URL, normally ending in /v1.")
+        custom_api_layout.addWidget(self.custom_api_url)
+        custom_api_layout.addWidget(QLabel("Model ID"))
+        self.custom_api_model_input = QLineEdit(
+            self.settings_store.settings.custom_api_model if self.settings_store else ""
+        )
+        self.custom_api_model_input.setPlaceholderText("Exact model name / model ID")
+        custom_api_layout.addWidget(self.custom_api_model_input)
+        custom_api_layout.addWidget(QLabel("API token"))
+        self.custom_api_token = QLineEdit()
+        self.custom_api_token.setEchoMode(QLineEdit.EchoMode.Password)
+        self.custom_api_token.setPlaceholderText("Bearer token (leave blank if not required)")
+        self.custom_api_token.setToolTip("Saved in the operating-system credential store, not settings.json.")
+        saved_token, token_warning = load_custom_api_token()
+        self.custom_api_token.setText(saved_token)
+        custom_api_layout.addWidget(self.custom_api_token)
+        self.custom_api_help = QLabel(
+            "Uses the OpenAI-compatible /v1/chat/completions API. Enter server URL, "
+            "exact model ID and optional Bearer token, then press Connect."
+        )
+        self.custom_api_help.setObjectName("Muted")
+        self.custom_api_help.setWordWrap(True)
+        if token_warning:
+            self.custom_api_help.setText(token_warning)
+        custom_api_layout.addWidget(self.custom_api_help)
+        self.custom_api_url.editingFinished.connect(self._custom_api_configuration_changed)
+        self.custom_api_model_input.editingFinished.connect(self._custom_api_configuration_changed)
+        self.custom_api_token.editingFinished.connect(self._custom_api_configuration_changed)
+        self.custom_api_controls.setVisible(self._chat_provider == "custom")
+        self.settings_layout.addWidget(self.custom_api_controls)
 
         project_card = QFrame()
         project_card.setObjectName("AssistantContext")
