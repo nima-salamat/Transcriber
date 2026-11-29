@@ -8,7 +8,7 @@ import threading
 from PySide6.QtCore import QTimer
 
 from transcriber.assistant.custom_openai_client import CustomOpenAIClient
-from transcriber.assistant.credentials import store_custom_api_token
+from transcriber.core.credentials import store_custom_api_token
 from transcriber.assistant.ollama_client import (
     OllamaCancellation,
     OllamaCancelled,

@@ -40,7 +40,7 @@ from PySide6.QtWidgets import (
 )
 
 from transcriber.assistant.chat_sessions import ChatSessionStore
-from transcriber.assistant.credentials import load_custom_api_token
+from transcriber.core.credentials import load_custom_api_token
 from transcriber.assistant.ollama_client import OllamaClient
 from transcriber.assistant.permissions import DEFAULT_PERMISSIONS, AgentPermission
 from transcriber.assistant.prompt_library import PromptLibrary
