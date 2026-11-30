@@ -439,7 +439,12 @@ class ModelDownloader:
                     if cancel_event.is_set():
                         raise DownloadCancelled("Download cancelled by user")
                     result = super().update(n)
-                    current_bytes = max(0, int(self.n))
+                    # tqdm does not update its internal counter when disabled.
+                    # In that case, retain the callback-based count but cap it to this file.
+                    if self.disable:
+                        current_bytes = active_file_progress + max(0, int(n))
+                    else:
+                        current_bytes = max(0, int(self.n))
                     file_limit = current_file_size
                     if file_limit is None and self.total is not None:
                         file_limit = int(self.total)
