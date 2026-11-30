@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1 — Model download reliability
+
+- Increased the default Hugging Face file-read timeout to 120 seconds and metadata timeout to 30 seconds; explicit environment overrides remain supported.
+- Corrected model download progress so retry callbacks cannot count the same file bytes more than once.
+- Reconcile progress with actual staged file sizes and avoid misleading percentages when Hub size metadata differs from the downloaded files.
+
 ## 0.2.0 — Workspace refinement and Windows release hardening
 
 - Refined shared design tokens and polished the Home, Recording, History, Model Library, Batch, Audio Cleanup, Transcript Editor and Subtitle Studio experiences.

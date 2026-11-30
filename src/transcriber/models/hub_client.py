@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import asdict, dataclass
 from typing import Any
+
+# Hugging Face Hub defaults to a 10-second read timeout, which is too short for
+# large model files on slow or unstable connections. Respect explicit user
+# overrides while providing safer defaults for the desktop application.
+os.environ.setdefault("HF_HUB_DOWNLOAD_TIMEOUT", "120")
+os.environ.setdefault("HF_HUB_ETAG_TIMEOUT", "30")
 
 from transcriber.models.compatibility import validate_repo_id
 
