@@ -57,6 +57,12 @@ class AssistantProviderMixin:
             "Chat messages and tool results are sent to that service."
         )
 
+    @staticmethod
+    def _custom_models_endpoint_unavailable(error: OllamaError) -> bool:
+        """Allow manual model IDs when a compatible API omits GET /models."""
+        message = str(error)
+        return "HTTP 404" in message or "HTTP 405" in message
+
     def _reset_direct_llm_connection(self) -> None:
         """Drop the live client so no request can reach a stale endpoint or key."""
         self._ollama_connected = False
@@ -80,9 +86,14 @@ class AssistantProviderMixin:
         if new_key == self._custom_api_key:
             return  # editingFinished also fires when focus merely leaves the field
         self._custom_api_key = new_key
-        if self.custom_remember_check.isChecked() and new_key:
-            if not secret_store.save_api_key(new_key):
-                self._set_llm_help("The system credential vault could not save the key; it stays in memory only.")
+        if self.custom_remember_check.isChecked():
+            if new_key:
+                if not secret_store.save_api_key(new_key):
+                    self._set_llm_help(
+                        "The system credential vault could not save the key; it stays in memory only."
+                    )
+            else:
+                secret_store.delete_api_key()
         self._reset_direct_llm_connection()
         self.composer.set_provider_ready(False)
         self._apply_provider_ui()
@@ -302,8 +313,8 @@ class AssistantProviderMixin:
             stoppable=(turn_active or connection_cancellable) and not stop_requested,
         )
         self.new_chat_button.setEnabled(not self._worker_active or turn_active)
-        # The permission-aware tool toggle belongs to the local Ollama agent,
-        # not the OpenCode ACP provider which manages its own tool capabilities.
+        # Ollama and Custom API share the local permission-aware Agent loop;
+        # OpenCode exposes its separate ACP tool capabilities.
         self.agent_mode_check.setEnabled(
             ollama and self._action_registry is not None and not self._worker_active
         )
@@ -388,8 +399,8 @@ class AssistantProviderMixin:
         if selected_provider == self._chat_provider:
             return
         self._persist_current_session()
-        if is_direct_llm(self._chat_provider) and is_direct_llm(selected_provider):
-            # Ollama and Custom API share one live client slot; never keep the old endpoint.
+        if is_direct_llm(self._chat_provider) or is_direct_llm(selected_provider):
+            # OpenCode and direct providers must never inherit one another's client state.
             self._reset_direct_llm_connection()
         self._chat_provider = selected_provider
         session = self.session_store.create_session(self._chat_provider)
@@ -599,9 +610,18 @@ class AssistantProviderMixin:
         self.composer.set_status(f"Looking for models in {provider_label(self._chat_provider)}…")
         cancellation = OllamaCancellation()
         self._ollama_refresh_cancellation = cancellation
-        worker = FunctionWorker(
-            lambda _emit: client.list_models(cancellation=cancellation)
-        )
+        def discover_models(_emit):
+            try:
+                return client.list_models(cancellation=cancellation)
+            except OllamaError as exc:
+                if (
+                    isinstance(client, OpenAICompatibleClient)
+                    and self._custom_models_endpoint_unavailable(exc)
+                ):
+                    return []
+                raise
+
+        worker = FunctionWorker(discover_models)
         worker.signals.result.connect(self.signals.ollama_models_ready.emit)
         worker.signals.error.connect(self.signals.ollama_refresh_error.emit)
         worker.signals.finished.connect(self._worker_finished)
@@ -677,24 +697,35 @@ class AssistantProviderMixin:
             self.model_combo.addItem(f"{name}{size_label}", name)
 
         if self._chat_provider == CUSTOM:
-            # Remote APIs may serve models that /models does not list; keep the typed ID selectable.
-            manual = saved or current
+            # Some compatible APIs omit /models. Preserve the configured model ID.
+            manual = saved or self.custom_model_edit.text().strip()
             if manual and manual not in available:
                 available.append(manual)
                 self.model_combo.addItem(f"{manual} · entered manually", manual)
-        selected = saved if saved else (current if current in available else "")
+            preferred = manual
+        else:
+            preferred = saved or current
+        selected = preferred if preferred in available else ""
         index = self.model_combo.findData(selected) if selected else -1
         if selected and index < 0:
             self.model_combo.setCurrentIndex(0)
             self.model_combo.blockSignals(False)
-            self._set_llm_help(
-                f"Saved model '{selected}' is not installed at this Ollama URL. "
-                "Choose an installed model below or install it with ollama pull."
-            )
-            self.composer.set_status(
-                f"Model '{selected}' is unavailable. Choose a model installed in Ollama.",
-                error=True,
-            )
+            if self._chat_provider == OLLAMA:
+                help_text = (
+                    f"Saved model '{selected}' is not installed at this Ollama URL. "
+                    "Choose an installed model or run ollama pull <model>."
+                )
+                status_text = (
+                    f"Model '{selected}' is unavailable. Choose a model installed in Ollama."
+                )
+            else:
+                help_text = (
+                    f"Saved API model '{selected}' is not available. "
+                    "Enter a valid model ID or refresh the API model list."
+                )
+                status_text = f"API model '{selected}' is unavailable."
+            self._set_llm_help(help_text)
+            self.composer.set_status(status_text, error=True)
             self._auto_connect_pending = False
             self.composer.set_provider_ready(False)
             self.composer.set_connection_state(
@@ -710,17 +741,14 @@ class AssistantProviderMixin:
 
         if not available:
             self._set_llm_help(
-                (
-                    "Ollama is reachable, but no models are installed. Run ollama pull <model>."
-                    if self._chat_provider == OLLAMA
-                    else "The API returned no models. Enter a model ID above and press Connect."
-                )
+                "Ollama is reachable, but no models are installed. Run ollama pull <model>."
+                if self._chat_provider == OLLAMA
+                else "The API returned no models. Enter a model ID above and press Connect."
             )
             self.composer.set_status(
-                (
                 "No Ollama models are installed. Install one and refresh the list."
-                if self._chat_provider == OLLAMA else "The API returned no models. Enter a model ID."
-            ),
+                if self._chat_provider == OLLAMA
+                else "The API returned no models. Enter a model ID.",
                 error=True,
             )
             self._auto_connect_pending = False
@@ -738,7 +766,8 @@ class AssistantProviderMixin:
             QTimer.singleShot(0, self.connect_ollama)
         else:
             self.composer.set_status(
-                f"{len(available)} local model(s) available. Choose one to load it."
+                f"{len(available)} {provider_label(self._chat_provider)} model(s) available. "
+                "Choose one and press Connect."
             )
 
     def connect_provider(self):
@@ -782,17 +811,9 @@ class AssistantProviderMixin:
         requested_model = str(self.model_combo.currentData() or "").strip()
         if not requested_model:
             self.composer.set_status(
-                "Choose an installed Ollama model before sending a message.",
+                f"Choose a model from {provider_label(self._chat_provider)} before connecting.",
                 error=True,
             )
-            return
-        if self._ollama_connected and requested_model == self._ollama_model:
-            self.composer.set_provider_ready(True)
-            self.composer.set_status(f"Ready · {requested_model}")
-            self.session_store.update_metadata(
-                self._active_session_id, ollama_model=requested_model
-            )
-            self._session_requested_ollama_model = requested_model
             return
         consent_error = self._llm_consent_error()
         if consent_error:
@@ -817,6 +838,21 @@ class AssistantProviderMixin:
                 client = self._make_llm_client(current_url)
         except ValueError as exc:
             self._on_ollama_error(str(exc))
+            return
+
+        if (
+            self._ollama_connected
+            and requested_model == self._ollama_model
+            and client is self.ollama_client
+        ):
+            self.composer.set_provider_ready(True)
+            self.composer.set_status(f"Ready · {requested_model}")
+            self.session_store.update_metadata(
+                self._active_session_id, ollama_model=requested_model
+            )
+            self._session_requested_ollama_model = requested_model
+            if self._chat_provider == CUSTOM:
+                self.custom_model_edit.setText(requested_model)
             return
 
         self.ollama_client = client
@@ -856,7 +892,9 @@ class AssistantProviderMixin:
                     raise OllamaError(
                         f"The API at {client.base_url} rejected the key. Check the API key. {exc}"
                     ) from exc
-                # Some compatible gateways do not expose /models; trust the typed model ID.
+                if not self._custom_models_endpoint_unavailable(exc):
+                    raise
+                # Some compatible gateways omit /models; trust the typed model ID.
                 models = []
             names = [str(item.get("name") or "") for item in models if item.get("name")]
             if not is_custom and not names:
@@ -933,6 +971,8 @@ class AssistantProviderMixin:
             self.model_combo.blockSignals(True)
             self.model_combo.setCurrentIndex(index)
             self.model_combo.blockSignals(False)
+        if self._chat_provider == CUSTOM:
+            self.custom_model_edit.setText(selected)
         if self.settings_store:
             if self._chat_provider == CUSTOM:
                 self.settings_store.update(

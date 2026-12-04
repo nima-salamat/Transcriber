@@ -163,18 +163,20 @@ The **Prompt library** under **AI Assistant → Settings → Agent instructions*
 
 The third chat provider, **Custom API**, connects to a service implementing the
 OpenAI-compatible Chat Completions API. Open **AI Assistant → Settings → Custom API**
-and enter the server Base URL (for example, `http://192.168.1.50:8000/v1`), exact
-model ID and an optional Bearer token. Press **Connect** and send a message. The
-token is stored in the operating-system credential manager when available and is
-not written to the Transcriber settings file. Custom API uses `/v1/models` and
-`/v1/chat/completions`; Ollama-specific Agent tool calling is not available.
+and enter the server Base URL (for example, `https://api.example.com:8000/v1`), exact
+model ID and an optional Bearer token. Plain HTTP is allowed only for a loopback
+endpoint such as `http://127.0.0.1:8000/v1`; remote endpoints must use HTTPS. Press
+**Connect** and send a message. The token is stored in the operating-system credential
+manager when available and is not written to the Transcriber settings file. Custom
+API can use the local Agent loop when the endpoint supports OpenAI-compatible tool
+calling. The `/v1/models` list is optional; a model ID can be entered manually.
 See [Custom API setup](docs/CUSTOM_API.md).
 
-### Local Ollama Agent tools
+### Direct-provider Agent tools
 
-Enable **Agent tools** in the AI Assistant composer to let a local Ollama model request application actions. Available tools are limited to the permissions enabled in **Settings → Agent permissions**. Read-only tools can inspect the current Transcriber workspace, transcript, audio state and subtitle validation. Desktop actions additionally require the separate **Desktop control** permission and a confirmation dialog for each request. The built-in desktop allowlist can open Notepad, Calculator, Explorer, Task Manager, Paint or Windows Terminal; open the Downloads, Documents or Desktop folders; open an existing local path; and open HTTP/HTTPS URLs in the default browser. Windows Settings is available as a preset on Windows.
+Enable **Agent tools** in the AI Assistant composer to let an Ollama model or configured Custom API provider request application actions. Custom API endpoints must support OpenAI-compatible tool calling. Available tools are limited to the permissions enabled in **Settings → Agent permissions**. Read-only tools can inspect the current Transcriber workspace, transcript, audio state and subtitle validation. Desktop actions additionally require the separate **Desktop control** permission and a confirmation dialog for each request. The built-in desktop allowlist can open Notepad, Calculator, Explorer, Task Manager, Paint or Windows Terminal; open the Downloads, Documents or Desktop folders; open an existing local path; and open HTTP/HTTPS URLs in the default browser. Windows Settings is available as a preset on Windows.
 
-Transcriber does not expose a general shell, arbitrary command runner or Python execution tool to the model. Action loops are bounded, tool calls are recorded in the chat and action results are returned to the model before it writes its final answer. **Stop** cancels Ollama generation and prevents further tools from starting. A desktop action that has already been approved and started may finish before the worker can stop; it is never silently retried. Agent tools require a model that supports Ollama function/tool calling.
+General-purpose PowerShell access is available only when **Run PowerShell commands** is explicitly enabled under **Settings → Agent permissions**. Every invocation is shown and requires confirmation; recognized destructive or system-changing commands also require the separate **Destructive actions** permission and confirmation. The model never receives direct Python execution. Action loops are bounded, tool calls are recorded in the chat and action results are returned to the model before it writes its final answer. **Stop** cancels direct-provider generation and prevents further tools from starting. A desktop action that has already been approved and started may finish before the worker can stop; it is never silently retried. Agent tools require a model that supports Ollama function/tool calling.
 
 ## Data locations
 

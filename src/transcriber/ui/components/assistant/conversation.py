@@ -1,6 +1,7 @@
 """Message insertion, stable streaming updates and conversation rendering coordination."""
 from __future__ import annotations
-from transcriber.assistant.provider_ids import provider_label
+
+from transcriber.assistant.provider_ids import is_direct_llm, provider_label
 
 
 class AssistantConversationMixin:
@@ -19,11 +20,20 @@ class AssistantConversationMixin:
         title = self._session_title()
         active = self.session_store.get_session(self._active_session_id) or {}
         provider = active.get("provider") or self._chat_provider
-        provider_name = "Ollama" if provider == "ollama" else "OpenCode"
-        model = self._ollama_model if provider == "ollama" else "workspace agent"
+        direct_llm = is_direct_llm(provider)
+        provider_name = provider_label(provider)
+        model = (
+            self._ollama_model or "provider default"
+            if direct_llm
+            else self._opencode_model or "workspace agent"
+        )
         state = "Connected" if self._chat_is_connected() else "Disconnected"
         subtitle = f"{provider_name} · {model} · {state}"
-        workspace = str(self.project_dir) if provider == "opencode" else str(self.ollama_url.text())
+        workspace = (
+            self._active_llm_url_text()
+            if direct_llm
+            else str(self.project_dir)
+        )
         self.conversation_header.set_conversation(title, subtitle, workspace)
 
     def _append_message(self, role: str, text: str, **metadata):

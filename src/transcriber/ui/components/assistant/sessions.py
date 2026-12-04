@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 
+from transcriber.assistant.provider_ids import CUSTOM, is_direct_llm, provider_label
 from transcriber.ui.workers import FunctionWorker
 
 
@@ -54,16 +55,27 @@ class AssistantSessionMixin:
         active = self.session_store.get_session(self._active_session_id) or {}
         title = self._session_title()
         provider = active.get("provider") or self._chat_provider
-        provider_label = "Ollama" if provider == "ollama" else "Custom API" if provider == "custom" else "OpenCode"
-        model = self._ollama_model if provider == "ollama" else self._custom_api_model if provider == "custom" else self._opencode_model or "provider default"
+        direct_llm = is_direct_llm(provider)
+        provider_name = provider_label(provider)
+        model = (
+            self._ollama_model
+            if direct_llm
+            else self._opencode_model or "provider default"
+        )
         connected = self._chat_is_connected()
         state = "Connected" if connected else "Connecting" if self._worker_active else "Disconnected"
-        subtitle = f"{provider_label} · {model or 'provider default'} · {state}"
-        workspace = str(self.project_dir) if provider == "opencode" else str(self.ollama_url.text()) if provider == "ollama" else str(self.custom_api_url.text())
+        subtitle = f"{provider_name} · {model or 'provider default'} · {state}"
+        workspace = (
+            self._active_llm_url_text()
+            if direct_llm
+            else str(self.project_dir)
+        )
         self.session_title_label.setText(title)
         self.session_subtitle_label.setText(subtitle)
         self.conversation_header.set_conversation(title, subtitle, workspace)
-        self.sidebar.set_provider_summary(f"{provider_label} · {model}")
+        self.sidebar.set_provider_summary(
+            f"{provider_name} · {model or 'provider default'}"
+        )
 
     def _refresh_session_list(self):
         if not hasattr(self, "sidebar"):
@@ -131,9 +143,15 @@ class AssistantSessionMixin:
         self.thread_pool.start(worker)
 
     def _load_session_state(self, session: dict):
+        next_provider = str(session.get("provider") or self._chat_provider)
+        if (
+            next_provider != self._chat_provider
+            and (is_direct_llm(self._chat_provider) or is_direct_llm(next_provider))
+        ):
+            self._reset_direct_llm_connection()
         self._active_session_id = session["id"]
         self.session_store.set_active(self._active_session_id)
-        self._chat_provider = session["provider"]
+        self._chat_provider = next_provider
         self.provider_combo.blockSignals(True)
         self.provider_combo.setCurrentIndex(
             max(0, self.provider_combo.findData(self._chat_provider))
@@ -144,6 +162,11 @@ class AssistantSessionMixin:
         metadata = session.get("metadata") or {}
         self._active_opencode_session_id = str(metadata.get("opencode_session_id") or "")
         self._session_requested_ollama_model = str(metadata.get("ollama_model") or "")
+        if self._chat_provider == CUSTOM and hasattr(self, "custom_model_edit"):
+            custom_model = self._session_requested_ollama_model
+            if not custom_model and self.settings_store:
+                custom_model = self.settings_store.settings.custom_api_model
+            self.custom_model_edit.setText(str(custom_model or ""))
         self._streaming_index = None
         self._apply_provider_ui()
         self.sidebar.set_active_session(self._active_session_id)
@@ -176,8 +199,17 @@ class AssistantSessionMixin:
                 self._restore_active_opencode_session()
             else:
                 self._auto_connect_provider()
-        elif self._chat_provider == "ollama":
+        elif is_direct_llm(self._chat_provider):
             requested_model = self._session_requested_ollama_model
+            if not requested_model and self.settings_store:
+                setting_name = (
+                    "custom_api_model"
+                    if self._chat_provider == CUSTOM
+                    else "ollama_model"
+                )
+                requested_model = str(
+                    getattr(self.settings_store.settings, setting_name, "") or ""
+                ).strip()
             model_index = self.model_combo.findData(self._ollama_model)
             if (
                 self._ollama_connected
@@ -188,14 +220,10 @@ class AssistantSessionMixin:
                 self.model_combo.blockSignals(True)
                 self.model_combo.setCurrentIndex(model_index)
                 self.model_combo.blockSignals(False)
+                if self._chat_provider == CUSTOM:
+                    self.custom_model_edit.setText(self._ollama_model)
                 self.composer.set_provider_ready(True)
                 self.activity_label.setText(f"Ready · {self._ollama_model}")
-            else:
-                self._auto_connect_provider()
-        else:
-            if self._custom_api_connected and self._custom_api_model == self.custom_model_edit.text().strip():
-                self.composer.set_provider_ready(True)
-                self.activity_label.setText(f"Ready · Custom API · {self._custom_api_model}")
             else:
                 self._auto_connect_provider()
 

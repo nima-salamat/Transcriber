@@ -3,8 +3,6 @@ from __future__ import annotations
 
 from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QFontMetrics, QKeyEvent
-
-from transcriber.assistant.provider_ids import CUSTOM, OLLAMA, OPENCODE, is_direct_llm, provider_label
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
@@ -17,6 +15,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from transcriber.assistant.provider_ids import CUSTOM, OLLAMA, OPENCODE, is_direct_llm, provider_label
 
 
 class PromptEditor(QPlainTextEdit):

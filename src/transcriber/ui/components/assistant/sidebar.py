@@ -1,6 +1,5 @@
 """Conversation navigation and local history search for the AI workspace."""
 from __future__ import annotations
-from transcriber.assistant.provider_ids import provider_label
 
 from datetime import datetime, timedelta
 from typing import Any
@@ -22,6 +21,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+from transcriber.assistant.provider_ids import provider_label
 
 
 class _SessionHistoryRow(QWidget):

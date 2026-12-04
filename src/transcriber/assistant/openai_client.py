@@ -11,6 +11,7 @@ Network I/O must be performed from a worker thread, never from the Qt GUI thread
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import uuid
 from collections import deque
@@ -31,10 +32,15 @@ _LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 def is_loopback_endpoint(base_url: str) -> bool:
     """True when the endpoint stays on this computer (no data leaves the machine)."""
     try:
-        host = (urlsplit(str(base_url or "")).hostname or "").lower()
+        host = (urlsplit(str(base_url or "")).hostname or "").lower().rstrip(".")
     except ValueError:
         return False
-    return host in _LOCAL_HOSTS
+    if host in _LOCAL_HOSTS:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 class OpenAICompatibleClient(OllamaClient):
@@ -60,9 +66,16 @@ class OpenAICompatibleClient(OllamaClient):
         so an API key is never sent in clear text across a network.
         """
         base_url = str(value or "").strip().rstrip("/")
-        parsed = urlsplit(base_url)
-        if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-            raise ValueError("The API base URL must be an absolute https:// URL.")
+        try:
+            parsed = urlsplit(base_url)
+            hostname = parsed.hostname
+            port = parsed.port
+        except ValueError as exc:
+            raise ValueError(f"The API base URL contains an invalid host or port: {exc}") from exc
+        if parsed.scheme not in {"http", "https"} or not parsed.netloc or not hostname:
+            raise ValueError("The API base URL must be an absolute https:// URL with a valid host.")
+        if port is not None and port < 1:
+            raise ValueError("The API port must be between 1 and 65535.")
         if parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise ValueError(
                 "The API base URL must not contain credentials, a query, or a fragment. "
