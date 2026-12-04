@@ -702,10 +702,9 @@ class AssistantProviderMixin:
             if manual and manual not in available:
                 available.append(manual)
                 self.model_combo.addItem(f"{manual} · entered manually", manual)
-            preferred = manual
+            selected = manual
         else:
-            preferred = saved or current
-        selected = preferred if preferred in available else ""
+            selected = saved if saved else (current if current in available else "")
         index = self.model_combo.findData(selected) if selected else -1
         if selected and index < 0:
             self.model_combo.setCurrentIndex(0)
