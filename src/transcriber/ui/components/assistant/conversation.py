@@ -1,5 +1,6 @@
 """Message insertion, stable streaming updates and conversation rendering coordination."""
 from __future__ import annotations
+from transcriber.assistant.provider_ids import provider_label
 
 
 class AssistantConversationMixin:
@@ -60,7 +61,7 @@ class AssistantConversationMixin:
         # Create the new card immediately, before the first provider token arrives.
         self._refresh_chat()
         if self.voice_agent is not None and self.voice_agent.mode == "processing":
-            provider_name = "Ollama" if self._chat_provider == "ollama" else "OpenCode Agent"
+            provider_name = "OpenCode Agent" if self._chat_provider == "opencode" else provider_label(self._chat_provider)
             self._set_voice_activity(
                 f"Receiving response from {provider_name}…",
                 stage="receiving",

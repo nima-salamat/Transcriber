@@ -18,6 +18,7 @@
 - `editor`: Qt-independent segment-aware document, word timing validation, snapshot undo/redo, search/replace and preview/apply cleanup.
 - `subtitles`: SRT/WebVTT/ASS/SSA codecs plus timing transforms and validation.
 - `assistant`: semantic action registry, permission enforcement, editable specialist prompt library, local Vosk wake detection, silence-gated PCM capture and Faster-Whisper command transcription.
+- `assistant` also provides a Custom API provider: an OpenAI-compatible Chat Completions client (`openai_client.py`) with the same tool loop as Ollama. Remote endpoints require explicit consent and must use https; the API key is stored in the OS credential vault when `keyring` is available, otherwise kept in memory only.
 - `opencode`: ACP stdio client and persistent session handling. The external OpenCode executable is not bundled.
 - `mcp` / `ipc`: stdio MCP server, compact tool definitions, versioned JSON protocol, per-user local endpoint and authentication token.
 - `storage`: SQLite schema migration, transcript/history repository, independent recording metadata repository and metadata backup/restore.

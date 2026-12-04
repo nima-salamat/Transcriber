@@ -1,5 +1,6 @@
 """Conversation navigation and local history search for the AI workspace."""
 from __future__ import annotations
+from transcriber.assistant.provider_ids import provider_label
 
 from datetime import datetime, timedelta
 from typing import Any
@@ -354,7 +355,7 @@ class AssistantSidebar(QFrame):
             self.session_list.addItem(heading)
             for session in entries:
                 title = self._display_title(session)
-                provider = "Ollama" if session.get("provider") == "ollama" else "OpenCode"
+                provider = provider_label(session.get("provider"))
                 preview = self._display_preview(session)
                 # The row widget renders the title/preview itself. Keep the
                 # QListWidgetItem text empty so the delegate cannot paint a

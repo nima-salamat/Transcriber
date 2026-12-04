@@ -5,6 +5,7 @@ from pathlib import Path
 
 from PySide6.QtWidgets import QFileDialog, QMessageBox
 
+from transcriber.assistant.provider_ids import provider_label
 from transcriber.ui.components.prompt_library_dialog import PromptLibraryDialog
 from transcriber.ui.workers import FunctionWorker
 
@@ -454,7 +455,7 @@ class AssistantVoiceMixin:
         auto_submit = bool((settings and settings.voice_auto_submit) or self._voice_conversation_mode)
         connected = self._chat_is_connected()
         if auto_submit and connected and not self._worker_active:
-            provider_name = "Ollama" if self._chat_provider == "ollama" else "OpenCode Agent"
+            provider_name = "OpenCode Agent" if self._chat_provider == "opencode" else provider_label(self._chat_provider)
             self._set_voice_activity(
                 f"Sending your command to {provider_name}…",
                 stage="sending",

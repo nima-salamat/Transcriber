@@ -66,6 +66,9 @@ class AppSettings:
     ollama_base_url: str = "http://127.0.0.1:11434"
     ollama_model: str = ""
     ollama_keep_alive: str = "30m"
+    custom_api_base_url: str = "https://api.openai.com/v1"
+    custom_api_model: str = ""
+    custom_api_consent: bool = False
     voice_silence_seconds: float = 1.5
     voice_auto_sleep_seconds: int = 30
     max_active_models: int = 2
@@ -139,8 +142,12 @@ class AppSettings:
         self.wake_phrase = " ".join(str(self.wake_phrase or "transcriber").split())[:80]
         self.voice_asr_model = str(self.voice_asr_model or "").strip()[:256]
         self.chat_provider = str(self.chat_provider or "opencode").strip().casefold()
-        if self.chat_provider not in {"opencode", "ollama"}:
+        if self.chat_provider not in {"opencode", "ollama", "custom"}:
             self.chat_provider = "opencode"
+        self.custom_api_base_url = str(self.custom_api_base_url or "https://api.openai.com/v1").strip().rstrip("/")[:512]
+        if not self.custom_api_base_url.startswith(("http://", "https://")):
+            self.custom_api_base_url = "https://api.openai.com/v1"
+        self.custom_api_model = str(self.custom_api_model or "").strip()[:256]
         self.ollama_base_url = str(self.ollama_base_url or "http://127.0.0.1:11434").strip().rstrip("/")[:512]
         if not self.ollama_base_url.startswith(("http://", "https://")):
             self.ollama_base_url = "http://127.0.0.1:11434"
@@ -198,6 +205,7 @@ class AppSettings:
         self.wake_model_directory = str(self.wake_model_directory) if self.wake_model_directory else None
         self.local_only = as_bool(self.local_only, True)
         self.cloud_consent = as_bool(self.cloud_consent, False)
+        self.custom_api_consent = as_bool(self.custom_api_consent, False)
         self.google_cloud_project = str(self.google_cloud_project or "").strip()[:128]
         self.google_cloud_location = str(self.google_cloud_location or "eu").strip().casefold()[:64]
         self.google_cloud_model = str(self.google_cloud_model or "chirp_3").strip()

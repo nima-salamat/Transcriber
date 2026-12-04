@@ -1,4 +1,4 @@
-"""OpenCode and Ollama lifecycle and request orchestration for the AI Assistant."""
+"""OpenCode, Ollama and Custom API lifecycle and request orchestration for the AI Assistant."""
 from __future__ import annotations
 
 import json
@@ -7,18 +7,114 @@ import threading
 
 from PySide6.QtCore import QTimer
 
+from transcriber.assistant import secret_store
 from transcriber.assistant.ollama_client import (
     OllamaCancellation,
     OllamaCancelled,
     OllamaClient,
     OllamaError,
 )
+from transcriber.assistant.openai_client import (
+    OpenAICompatibleClient,
+    is_loopback_endpoint,
+)
 from transcriber.assistant.prompt_library import AGENT_EXECUTION_CONTRACT
+from transcriber.assistant.provider_ids import CUSTOM, OLLAMA, is_direct_llm, provider_label
 from transcriber.opencode.acp_client import OpenCodeACPClient
 from transcriber.ui.workers import FunctionWorker
 
 
 class AssistantProviderMixin:
+    # ---------------------------------------------- Ollama and Custom API client
+
+    def _active_llm_url_text(self) -> str:
+        field = self.custom_api_url if self._chat_provider == CUSTOM else self.ollama_url
+        return field.text().strip()
+
+    def _make_llm_client(self, base_url: str):
+        if self._chat_provider == CUSTOM:
+            return OpenAICompatibleClient(base_url, self._custom_api_key)
+        return OllamaClient(base_url)
+
+    def _set_llm_help(self, text: str) -> None:
+        label = self.custom_help if self._chat_provider == CUSTOM else self.ollama_help
+        label.setText(text)
+
+    def _placeholder_model_text(self) -> str:
+        if self._chat_provider == CUSTOM:
+            return "Choose a model from this API…"
+        return "Choose an installed Ollama model…"
+
+    def _llm_consent_error(self) -> str:
+        """Remote endpoints receive chat content, so they require explicit consent."""
+        if self._chat_provider != CUSTOM:
+            return ""
+        if is_loopback_endpoint(self._active_llm_url_text()) or self.custom_consent_check.isChecked():
+            return ""
+        return (
+            "Tick the Custom API consent box before connecting to a remote endpoint. "
+            "Chat messages and tool results are sent to that service."
+        )
+
+    def _reset_direct_llm_connection(self) -> None:
+        """Drop the live client so no request can reach a stale endpoint or key."""
+        self._ollama_connected = False
+        self._ollama_model = ""
+        self.ollama_client = None
+
+    def _custom_base_url_changed(self):
+        new_url = self.custom_api_url.text().strip().rstrip("/")
+        previous = self.settings_store.settings.custom_api_base_url if self.settings_store else ""
+        if self.settings_store:
+            new_url = self.settings_store.update(custom_api_base_url=new_url).custom_api_base_url
+        self.custom_api_url.setText(new_url)
+        if new_url == previous:
+            return
+        self._reset_direct_llm_connection()
+        self.composer.set_provider_ready(False)
+        self._apply_provider_ui()
+
+    def _custom_key_changed(self):
+        new_key = self.custom_api_key.text().strip()
+        if new_key == self._custom_api_key:
+            return  # editingFinished also fires when focus merely leaves the field
+        self._custom_api_key = new_key
+        if self.custom_remember_check.isChecked() and new_key:
+            if not secret_store.save_api_key(new_key):
+                self._set_llm_help("The system credential vault could not save the key; it stays in memory only.")
+        self._reset_direct_llm_connection()
+        self.composer.set_provider_ready(False)
+        self._apply_provider_ui()
+
+    def _custom_model_entered(self):
+        model_id = self.custom_model_edit.text().strip()
+        if not model_id or self._worker_active:
+            return
+        index = self.model_combo.findData(model_id)
+        if index < 0:
+            self.model_combo.addItem(f"{model_id} · entered manually", model_id)
+            index = self.model_combo.count() - 1
+        self.model_combo.setCurrentIndex(index)
+        if self.settings_store:
+            self.settings_store.update(custom_api_model=model_id)
+
+    def _custom_consent_toggled(self, checked: bool):
+        if self.settings_store:
+            self.settings_store.update(custom_api_consent=bool(checked))
+        self._apply_provider_ui()
+
+    def _custom_remember_toggled(self, checked: bool):
+        if checked:
+            if self._custom_api_key and not secret_store.save_api_key(self._custom_api_key):
+                self.custom_remember_check.blockSignals(True)
+                self.custom_remember_check.setChecked(False)
+                self.custom_remember_check.blockSignals(False)
+                self._set_llm_help(
+                    "The system credential vault is unavailable, so the key is kept only for this session."
+                )
+        else:
+            secret_store.delete_api_key()
+
     def _matched_skill_context(self, prompt: str, *, limit: int = 3) -> str:
         """Preload relevant Skill.md bodies so the model can act in this same turn."""
         try:
@@ -126,7 +222,7 @@ class AssistantProviderMixin:
         if getattr(self, "_shutting_down", False) or getattr(self, "_stop_requested", False):
             return
         self._begin_assistant_stream("Thinking")
-        model = str(getattr(self, "_ollama_model", "") or "Ollama")
+        model = str(getattr(self, "_ollama_model", "") or provider_label(self._chat_provider))
         self.activity_label.setText(f"Thinking · {model}")
 
     def _on_opencode_followup_started(self):
@@ -161,12 +257,12 @@ class AssistantProviderMixin:
             self.activity_label.setText(value)
 
     def _chat_is_connected(self) -> bool:
-        if self._chat_provider == "ollama":
+        if is_direct_llm(self._chat_provider):
             return bool(self._ollama_connected and self.ollama_client)
         return bool(self.client and self.client.connected)
 
     def _apply_provider_ui(self):
-        ollama = self._chat_provider == "ollama"
+        ollama = is_direct_llm(self._chat_provider)
         connected = self._chat_is_connected()
         active_model = self._ollama_model if ollama else self._opencode_model
         selected_model = str(self.model_combo.currentData() or "").strip()
@@ -178,10 +274,21 @@ class AssistantProviderMixin:
             not ollama or bool(selected_model and selected_model == self._ollama_model)
         )
 
+        ollama_editable = self._chat_provider == OLLAMA and not self._worker_active
+        custom_editable = self._chat_provider == CUSTOM and not self._worker_active
         self.project_card.setVisible(not ollama)
-        self.ollama_controls.setVisible(ollama)
-        self.ollama_url.setEnabled(ollama and not self._worker_active)
-        self.refresh_ollama_button.setEnabled(ollama and not self._worker_active)
+        self.ollama_controls.setVisible(self._chat_provider == OLLAMA)
+        self.custom_controls.setVisible(self._chat_provider == CUSTOM)
+        self.ollama_url.setEnabled(ollama_editable)
+        self.refresh_ollama_button.setEnabled(ollama_editable)
+        for widget in (
+            self.custom_api_url,
+            self.custom_api_key,
+            self.custom_model_edit,
+            self.custom_consent_check,
+            self.refresh_custom_button,
+        ):
+            widget.setEnabled(custom_editable)
         self.composer.set_provider_ready(provider_ready)
         turn_active = bool(getattr(self, "_agent_turn_active", False))
         stop_requested = bool(getattr(self, "_stop_requested", False))
@@ -238,7 +345,7 @@ class AssistantProviderMixin:
         self.connection_state.style().polish(self.connection_state)
 
         if hasattr(self, "conversation_header"):
-            provider_name = "Ollama" if ollama else "OpenCode"
+            provider_name = provider_label(self._chat_provider)
             model_name = active_model or "provider default"
             state_name = (
                 "Connected" if connected
@@ -246,7 +353,7 @@ class AssistantProviderMixin:
                 else "Disconnected"
             )
             subtitle = f"{provider_name} · {model_name} · {state_name}"
-            workspace = str(self.project_dir) if not ollama else str(self.ollama_url.text())
+            workspace = str(self.project_dir) if not ollama else self._active_llm_url_text()
             self.conversation_header.set_conversation(
                 self._session_title(), subtitle, workspace
             )
@@ -257,11 +364,8 @@ class AssistantProviderMixin:
         if self._worker_active:
             return
         self._auto_connect_pending = True
-        self.composer.set_status(
-            "Connecting to Ollama…" if self._chat_provider == "ollama"
-            else "Connecting to OpenCode…"
-        )
-        if self._chat_provider == "ollama":
+        self.composer.set_status(f"Connecting to {provider_label(self._chat_provider)}…")
+        if is_direct_llm(self._chat_provider):
             self.refresh_ollama_models()
         elif self.client and self.client.connected:
             self._restore_active_opencode_session()
@@ -283,6 +387,9 @@ class AssistantProviderMixin:
         if selected_provider == self._chat_provider:
             return
         self._persist_current_session()
+        if is_direct_llm(self._chat_provider) and is_direct_llm(selected_provider):
+            # Ollama and Custom API share one live client slot; never keep the old endpoint.
+            self._reset_direct_llm_connection()
         self._chat_provider = selected_provider
         session = self.session_store.create_session(self._chat_provider)
         self._load_session_state(session)
@@ -295,7 +402,7 @@ class AssistantProviderMixin:
     def refresh_provider_models(self):
         if self._worker_active:
             return
-        if self._chat_provider == "ollama":
+        if is_direct_llm(self._chat_provider):
             self._auto_connect_pending = not self._ollama_connected
             self.refresh_ollama_models()
             return
@@ -328,15 +435,18 @@ class AssistantProviderMixin:
         if self._worker_active:
             return
         selected = str(self.model_combo.currentData() or "").strip()
-        active = self._ollama_model if self._chat_provider == "ollama" else self._opencode_model
+        active = self._ollama_model if is_direct_llm(self._chat_provider) else self._opencode_model
         self.composer.set_connection_state(
             connected=self._chat_is_connected(), active_model=active,
             connecting=bool(getattr(self, "_connection_busy", False)),
             provider=self._chat_provider,
         )
-        if self._chat_provider == "ollama" and not selected:
+        if is_direct_llm(self._chat_provider) and not selected:
             self.composer.set_provider_ready(False)
-            self.composer.set_status("Choose an installed Ollama model.")
+            self.composer.set_status(
+                "Choose an installed Ollama model." if self._chat_provider == OLLAMA
+                else "Choose or enter a model ID."
+            )
         elif selected and active and selected != active:
             self.composer.set_provider_ready(False)
             self.composer.set_status(
@@ -461,19 +571,27 @@ class AssistantProviderMixin:
     def refresh_ollama_models(self):
         if getattr(self, "_shutting_down", False) or self._worker_active:
             return
+        consent_error = self._llm_consent_error()
+        if consent_error:
+            self._set_llm_help(consent_error)
+            self.composer.set_status(consent_error, error=True)
+            return
         try:
-            client = OllamaClient(self.ollama_url.text().strip())
+            client = self._make_llm_client(self._active_llm_url_text())
         except ValueError as exc:
-            self.ollama_help.setText(str(exc))
+            self._set_llm_help(str(exc))
             self.composer.set_status(str(exc), error=True)
             return
         self._connection_busy = True
         self.composer.set_connection_state(
             connected=self._ollama_connected, active_model=self._ollama_model,
-            connecting=True, provider="ollama",
+            connecting=True, provider=self._chat_provider,
         )
-        self.ollama_help.setText("Checking the local Ollama server and installed models…")
-        self.composer.set_status("Looking for models installed in Ollama…")
+        self._set_llm_help(
+            "Checking the local Ollama server and installed models…"
+            if self._chat_provider == OLLAMA else "Checking the API and listing its models…"
+        )
+        self.composer.set_status(f"Looking for models in {provider_label(self._chat_provider)}…")
         cancellation = OllamaCancellation()
         self._ollama_refresh_cancellation = cancellation
         worker = FunctionWorker(
@@ -494,26 +612,28 @@ class AssistantProviderMixin:
         if cancellation is not None and cancellation.cancelled:
             self._connection_busy = False
             self._stop_requested = False
-            self.composer.set_status("Ollama model discovery stopped.")
+            self.composer.set_status(f"{provider_label(self._chat_provider)} model discovery stopped.")
             self._apply_provider_ui()
             return
         self._connection_busy = False
         self._ollama_connected = False
         self._ollama_model = ""
         self.ollama_client = None
-        self.ollama_help.setText(
-            "Ollama could not be reached. Check the server URL, then use Retry connection."
+        self._set_llm_help(
+            f"{provider_label(self._chat_provider)} could not be reached. Check the URL and key, then use Retry connection."
         )
-        self.composer.set_status(f"Ollama is unavailable: {message}", error=True)
+        self.composer.set_status(
+            f"{provider_label(self._chat_provider)} is unavailable: {message}", error=True
+        )
         self.composer.set_provider_ready(False)
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
-        self.model_combo.addItem("Ollama unavailable · retry to reload", "")
+        self.model_combo.addItem(f"{provider_label(self._chat_provider)} unavailable · retry to reload", "")
         self.model_combo.blockSignals(False)
         self.composer.set_connection_state(
-            connected=False, active_model="", error=str(message), provider="ollama",
+            connected=False, active_model="", error=str(message), provider=self._chat_provider,
         )
-        self.status_message.emit(f"Ollama model discovery: {message}")
+        self.status_message.emit(f"{provider_label(self._chat_provider)} model discovery: {message}")
 
     def _on_ollama_models_ready(self, models):
         cancellation = getattr(self, "_ollama_refresh_cancellation", None)
@@ -523,18 +643,22 @@ class AssistantProviderMixin:
         if cancellation is not None and cancellation.cancelled:
             self._connection_busy = False
             self._stop_requested = False
-            self.composer.set_status("Ollama model discovery stopped.")
+            self.composer.set_status(f"{provider_label(self._chat_provider)} model discovery stopped.")
             self._apply_provider_ui()
             return
         self._connection_busy = False
         saved = str(getattr(self, "_session_requested_ollama_model", "") or "").strip()
         if not saved and self.settings_store:
-            saved = str(self.settings_store.settings.ollama_model or "").strip()
+            stored = (
+                self.settings_store.settings.custom_api_model
+                if self._chat_provider == CUSTOM else self.settings_store.settings.ollama_model
+            )
+            saved = str(stored or "").strip()
         current = str(self.model_combo.currentData() or "").strip()
         available = []
         self.model_combo.blockSignals(True)
         self.model_combo.clear()
-        self.model_combo.addItem("Choose an installed Ollama model…", "")
+        self.model_combo.addItem(self._placeholder_model_text(), "")
         for item in models or []:
             name = str(item.get("name") or "")
             if not name:
@@ -547,12 +671,18 @@ class AssistantProviderMixin:
             available.append(name)
             self.model_combo.addItem(f"{name}{size_label}", name)
 
+        if self._chat_provider == CUSTOM:
+            # Remote APIs may serve models that /models does not list; keep the typed ID selectable.
+            manual = saved or current
+            if manual and manual not in available:
+                available.append(manual)
+                self.model_combo.addItem(f"{manual} · entered manually", manual)
         selected = saved if saved else (current if current in available else "")
         index = self.model_combo.findData(selected) if selected else -1
         if selected and index < 0:
             self.model_combo.setCurrentIndex(0)
             self.model_combo.blockSignals(False)
-            self.ollama_help.setText(
+            self._set_llm_help(
                 f"Saved model '{selected}' is not installed at this Ollama URL. "
                 "Choose an installed model below or install it with ollama pull."
             )
@@ -564,7 +694,7 @@ class AssistantProviderMixin:
             self.composer.set_provider_ready(False)
             self.composer.set_connection_state(
                 connected=self._ollama_connected, active_model=self._ollama_model,
-                error=f"Saved model '{selected}' is not installed.", provider="ollama",
+                error=f"Saved model '{selected}' is not installed.", provider=self._chat_provider,
             )
             return
         if index >= 0:
@@ -574,21 +704,28 @@ class AssistantProviderMixin:
         self.model_combo.blockSignals(False)
 
         if not available:
-            self.ollama_help.setText(
-                "Ollama is reachable, but no models are installed. Run ollama pull <model>."
+            self._set_llm_help(
+                (
+                    "Ollama is reachable, but no models are installed. Run ollama pull <model>."
+                    if self._chat_provider == OLLAMA
+                    else "The API returned no models. Enter a model ID above and press Connect."
+                )
             )
             self.composer.set_status(
-                "No Ollama models are installed. Install one and refresh the list.",
+                (
+                "No Ollama models are installed. Install one and refresh the list."
+                if self._chat_provider == OLLAMA else "The API returned no models. Enter a model ID."
+            ),
                 error=True,
             )
             self._auto_connect_pending = False
             self.composer.set_provider_ready(False)
             self.composer.set_connection_state(
-                connected=False, provider="ollama", error="No Ollama models are installed."
+                connected=False, provider=self._chat_provider, error="No models are available."
             )
             return
 
-        self.ollama_help.setText(f"Found {len(available)} installed Ollama model(s).")
+        self._set_llm_help(f"Found {len(available)} model(s) at this endpoint.")
         selected_name = str(self.model_combo.currentData() or "")
         if self._auto_connect_pending and selected_name:
             self.composer.set_status(f"Found {len(available)} model(s). Loading {selected_name}…")
@@ -603,7 +740,7 @@ class AssistantProviderMixin:
         """Run the manual Connect action for the model currently selected in the menu."""
         if self._worker_active:
             return
-        if self._chat_provider == "ollama":
+        if is_direct_llm(self._chat_provider):
             if not str(self.model_combo.currentData() or "").strip():
                 # A failed first connection may leave an empty placeholder in the list.
                 # Re-discover installed models before deciding that Connect cannot proceed.
@@ -625,7 +762,7 @@ class AssistantProviderMixin:
         """Retry a disconnected provider from the compact toolbar."""
         if self._worker_active:
             return
-        if self._chat_provider == "ollama":
+        if is_direct_llm(self._chat_provider):
             if str(self.model_combo.currentData() or "").strip():
                 self.connect_ollama()
             else:
@@ -652,28 +789,39 @@ class AssistantProviderMixin:
             )
             self._session_requested_ollama_model = requested_model
             return
+        consent_error = self._llm_consent_error()
+        if consent_error:
+            self._on_ollama_error(consent_error)
+            return
         try:
-            current_url = self.ollama_url.text().strip()
+            current_url = self._active_llm_url_text()
+            key_matches = getattr(self.ollama_client, "api_key", None) == (
+                self._custom_api_key if self._chat_provider == CUSTOM else None
+            )
             if (
                 self.ollama_client is not None
                 and self._ollama_connected
                 and self.ollama_client.base_url == current_url.rstrip("/")
+                and key_matches
             ):
                 client = self.ollama_client
             else:
-                client = OllamaClient(current_url)
+                client = self._make_llm_client(current_url)
         except ValueError as exc:
             self._on_ollama_error(str(exc))
             return
 
         self.ollama_client = client
         if self.settings_store:
-            self.settings_store.update(ollama_base_url=client.base_url)
+            if self._chat_provider == CUSTOM:
+                self.settings_store.update(custom_api_base_url=client.base_url)
+            else:
+                self.settings_store.update(ollama_base_url=client.base_url)
         self._worker_active = True
         self._connection_busy = True
         self.composer.set_connection_state(
             connected=self._ollama_connected, active_model=self._ollama_model,
-            connecting=True, provider="ollama",
+            connecting=True, provider=self._chat_provider,
         )
         self.new_chat_button.setEnabled(False)
         if self._model_load_cancellation is not None:
@@ -686,20 +834,28 @@ class AssistantProviderMixin:
         self.composer.set_busy(True, stoppable=True)
 
         def connect(_emit):
+            is_custom = isinstance(client, OpenAICompatibleClient)
             try:
                 models = client.list_models(cancellation=load_cancellation)
             except OllamaCancelled:
                 raise
             except OllamaError as exc:
-                raise OllamaError(
-                    f"Could not reach the Ollama API at {client.base_url}/api/tags: {exc}"
-                ) from exc
+                if not is_custom:
+                    raise OllamaError(
+                        f"Could not reach the Ollama API at {client.base_url}/api/tags: {exc}"
+                    ) from exc
+                if any(marker in str(exc) for marker in ("HTTP 401", "HTTP 403")):
+                    raise OllamaError(
+                        f"The API at {client.base_url} rejected the key. Check the API key. {exc}"
+                    ) from exc
+                # Some compatible gateways do not expose /models; trust the typed model ID.
+                models = []
             names = [str(item.get("name") or "") for item in models if item.get("name")]
-            if not names:
+            if not is_custom and not names:
                 raise RuntimeError(
                     "Ollama is reachable, but no models are installed. Run ollama pull <model> first."
                 )
-            if requested_model not in names:
+            if not is_custom and requested_model not in names:
                 raise RuntimeError(
                     f"Model '{requested_model}' is not installed at {client.base_url}. "
                     "Choose an available model or run ollama pull <model>."
@@ -770,15 +926,22 @@ class AssistantProviderMixin:
             self.model_combo.setCurrentIndex(index)
             self.model_combo.blockSignals(False)
         if self.settings_store:
-            self.settings_store.update(
-                ollama_model=selected, ollama_base_url=self.ollama_url.text().strip()
-            )
+            if self._chat_provider == CUSTOM:
+                self.settings_store.update(
+                    custom_api_model=selected,
+                    custom_api_base_url=self._active_llm_url_text(),
+                )
+            else:
+                self.settings_store.update(
+                    ollama_model=selected, ollama_base_url=self.ollama_url.text().strip()
+                )
         self.session_store.update_metadata(
             self._active_session_id, ollama_model=selected
         )
         self._session_requested_ollama_model = selected
-        self.ollama_help.setText(
-            f"{selected} is loaded. New messages will be sent to this local model."
+        self._set_llm_help(
+            f"{selected} is loaded. New messages will be sent to this "
+            f"{'local model' if self._chat_provider == OLLAMA else 'API model'}."
         )
         self.connection_state.setText(f"Loaded · {selected}")
         self.connection_state.setProperty("state", "connected")
@@ -794,7 +957,7 @@ class AssistantProviderMixin:
         ]
         self.composer.set_status(f"Ready · {selected}")
         self.composer.set_connection_state(
-            connected=True, active_model=selected, provider="ollama"
+            connected=True, active_model=selected, provider=self._chat_provider
         )
         self._apply_provider_ui()
         if self._start_voice_after_connect:
@@ -822,13 +985,14 @@ class AssistantProviderMixin:
         self._model_load_cancellation = None
         self._ollama_cancellation = None
         self._streaming_index = None
-        self.ollama_help.setText(
-            "Ollama could not connect or load this model. Check the server and selection, then retry."
+        self._set_llm_help(
+            f"{provider_label(self._chat_provider)} could not connect or load this model. Check the settings, then retry."
         )
         self.composer.set_status(
-            f"Could not load the selected Ollama model: {message}", error=True
+            f"Could not load the selected {provider_label(self._chat_provider)} model: {message}",
+            error=True,
         )
-        self.status_message.emit(f"Ollama: {message}")
+        self.status_message.emit(f"{provider_label(self._chat_provider)}: {message}")
         if self._ollama_connected and self._ollama_model:
             index = self.model_combo.findData(self._ollama_model)
             if index >= 0:
@@ -838,7 +1002,7 @@ class AssistantProviderMixin:
             self.connection_state.setText(f"Connected · {self._ollama_model}")
             self.connection_state.setProperty("state", "connected")
         else:
-            self.connection_state.setText("Ollama unavailable")
+            self.connection_state.setText(f"{provider_label(self._chat_provider)} unavailable")
             self.connection_state.setProperty("state", "error")
             self.composer.set_provider_ready(False)
         self.connection_state.style().unpolish(self.connection_state)
@@ -846,20 +1010,20 @@ class AssistantProviderMixin:
         self._apply_provider_ui()
         self.composer.set_connection_state(
             connected=self._ollama_connected, active_model=self._ollama_model,
-            error="" if self._ollama_connected else str(message), provider="ollama",
+            error="" if self._ollama_connected else str(message), provider=self._chat_provider,
         )
         if self._start_voice_after_connect:
             self._start_voice_after_connect = False
             self._voice_conversation_mode = False
             self.voice_chat_button.setEnabled(True)
             self._set_voice_activity(
-                "Voice chat could not start · check the Ollama connection",
+                "Voice chat could not start · check the model connection",
                 stage="error",
-                log_message="Voice chat could not start because Ollama did not connect.",
+                log_message="Voice chat could not start because the model did not connect.",
             )
 
     def disconnect_provider(self):
-        if self._chat_provider == "ollama":
+        if is_direct_llm(self._chat_provider):
             self._connection_busy = False
             self._ollama_connected = False
             self._ollama_model = ""
@@ -868,8 +1032,14 @@ class AssistantProviderMixin:
             self.connection_state.setProperty("state", "disconnected")
             self.connection_state.style().unpolish(self.connection_state)
             self.connection_state.style().polish(self.connection_state)
-            self.activity_label.setText("Disconnected from Ollama. Its loaded model remains running.")
-            self._append_message("system", "Ollama chat disconnected; the local service/model was not stopped.")
+            self.activity_label.setText(
+                f"Disconnected from {provider_label(self._chat_provider)}. "
+                "The model or service itself was not stopped."
+            )
+            self._append_message(
+                "system",
+                f"{provider_label(self._chat_provider)} chat disconnected; the model or service was not stopped.",
+            )
             self._apply_provider_ui()
             return
         self.disconnect_opencode()
@@ -971,8 +1141,8 @@ class AssistantProviderMixin:
     def _send_ollama_prompt(self, prompt: str):
         client = self.ollama_client
         if not self._ollama_connected or client is None:
-            self._append_message("system", "Connect to Ollama and load a local model before sending a message.")
-            self.status_message.emit("Ollama is disconnected")
+            self._append_message("system", f"Connect to {provider_label(self._chat_provider)} and select a model before sending a message.")
+            self.status_message.emit(f"{provider_label(self._chat_provider)} is disconnected")
             return
         try:
             from transcriber.assistant.ollama_agent import OllamaAgent
@@ -1175,7 +1345,7 @@ class AssistantProviderMixin:
         if self.voice_agent is not None and self.voice_agent.mode == "processing":
             self._resume_voice_after_prompt = True
             self._set_voice_activity(
-                f"Sending your command to Ollama · {self._ollama_model}…", stage="sending"
+                f"Sending your command to {provider_label(self._chat_provider)} · {self._ollama_model}…", stage="sending"
             )
         self._streaming_index = None
         # set_busy(..., stoppable=True) already converted the primary action to
@@ -1259,15 +1429,15 @@ class AssistantProviderMixin:
         detail = f" · {eval_count} tokens" if eval_count is not None else ""
         tool_detail = f" · {tool_count} tool action(s)" if tool_count else ""
         self.activity_label.setText(
-            f"Ollama turn complete{detail}{tool_detail} · Ready for your next message."
+            f"{provider_label(self._chat_provider)} turn complete{detail}{tool_detail} · Ready for your next message."
         )
         self._persist_current_session()
         self._refresh_session_list()
         if self.voice_agent is not None and self._resume_voice_after_prompt:
             self._set_voice_activity(
-                "Ollama response received · preparing to listen again…",
+                f"{provider_label(self._chat_provider)} response received · preparing to listen again…",
                 stage="response",
-                log_message="Ollama finished responding.",
+                log_message=f"{provider_label(self._chat_provider)} finished responding.",
             )
     def send_prompt(self):
         if getattr(self, "_shutting_down", False):
@@ -1277,7 +1447,7 @@ class AssistantProviderMixin:
             return
         if self._worker_active:
             return
-        if self._chat_provider == "ollama":
+        if is_direct_llm(self._chat_provider):
             self._send_ollama_prompt(prompt)
             return
         if not self.client or not self.client.connected:
@@ -1379,7 +1549,7 @@ class AssistantProviderMixin:
             cancellation.cancel()
             self.composer.set_busy(True, stoppable=False)
             self.activity_label.setText("Stopping model load…")
-            self.composer.set_status("Stopping Ollama model loading…")
+            self.composer.set_status(f"Stopping {provider_label(self._chat_provider)} model loading…")
             return
         self._stop_requested = True
         # Keep the Stop glyph visible while disabling repeat clicks during the
@@ -1387,7 +1557,7 @@ class AssistantProviderMixin:
         self.composer.set_busy(True, stoppable=True)
         self.stop_button.setEnabled(False)
         self._set_inline_agent_status("Stopping")
-        if self._chat_provider == "ollama":
+        if is_direct_llm(self._chat_provider):
             cancellation = self._ollama_cancellation
             if cancellation is None:
                 self._on_cancel_error(

@@ -128,6 +128,8 @@ class OllamaCancellation:
 
 
 class OllamaClient:
+    provider_label = "Ollama"
+
     def __init__(
         self,
         base_url: str = "http://127.0.0.1:11434",
@@ -202,7 +204,7 @@ class OllamaClient:
             if response.status >= 400:
                 detail = managed.read().decode("utf-8", errors="replace")
                 raise OllamaError(
-                    f"Ollama returned HTTP {response.status}: {detail[:1200]}"
+                    f"{self.provider_label} returned HTTP {response.status}: {detail[:1200]}"
                 )
 
             succeeded = True
@@ -213,13 +215,13 @@ class OllamaClient:
             if cancellation and cancellation.cancelled:
                 raise OllamaCancelled("Ollama request was cancelled.") from exc
             raise OllamaError(
-                f"Ollama request to {request.full_url} timed out after {request_timeout:g}s."
+                f"{self.provider_label} request to {request.full_url} timed out after {request_timeout:g}s."
             ) from exc
         except (OSError, http.client.HTTPException, ssl.SSLError) as exc:
             if cancellation and cancellation.cancelled:
                 raise OllamaCancelled("Ollama request was cancelled.") from exc
             raise OllamaError(
-                f"Cannot reach Ollama at {self.base_url} while requesting "
+                f"Cannot reach {self.provider_label} at {self.base_url} while requesting "
                 f"{request.full_url} ({exc}). Start Ollama and verify its URL."
             ) from exc
         finally:
@@ -270,12 +272,12 @@ class OllamaClient:
             if cancellation and cancellation.cancelled:
                 raise OllamaCancelled("Ollama model loading was cancelled.") from exc
             raise OllamaError(
-                f"Ollama timed out while reading {endpoint} after {request_timeout:g}s."
+                f"{self.provider_label} timed out while reading {endpoint} after {request_timeout:g}s."
             ) from exc
         except (OSError, ValueError) as exc:
             if cancellation and cancellation.cancelled:
                 raise OllamaCancelled("Ollama model loading was cancelled.") from exc
-            raise OllamaError(f"Ollama request to {endpoint} failed: {exc}") from exc
+            raise OllamaError(f"{self.provider_label} request to {endpoint} failed: {exc}") from exc
         finally:
             if cancellation and response is not None:
                 cancellation.detach(response)

@@ -39,6 +39,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from transcriber.assistant import secret_store
 from transcriber.assistant.chat_sessions import ChatSessionStore
 from transcriber.assistant.ollama_client import OllamaClient
 from transcriber.assistant.permissions import DEFAULT_PERMISSIONS, AgentPermission
@@ -226,6 +227,7 @@ class AssistantPanel(QWidget, AssistantSessionMixin, AssistantProviderMixin, Ass
         self.model_manager = model_manager
         self.voice_agent = None
         self.ollama_client: OllamaClient | None = None
+        self._custom_api_key = ""
         self._ollama_connected = False
         self._ollama_model = ""
         self._opencode_model = ""
@@ -449,6 +451,78 @@ class AssistantPanel(QWidget, AssistantSessionMixin, AssistantProviderMixin, Ass
         ollama_layout.addWidget(self.ollama_help)
         self.ollama_controls.setVisible(self._chat_provider == "ollama")
         self.settings_layout.addWidget(self.ollama_controls)
+
+        settings_snapshot = self.settings_store.settings if self.settings_store else None
+        self.custom_controls = QFrame()
+        self.custom_controls.setObjectName("AssistantContext")
+        custom_layout = QVBoxLayout(self.custom_controls)
+        custom_layout.setContentsMargins(10, 8, 10, 8)
+        custom_layout.setSpacing(6)
+        custom_url_row = QHBoxLayout()
+        custom_url_row.addWidget(QLabel("API base URL"))
+        self.custom_api_url = QLineEdit(
+            settings_snapshot.custom_api_base_url if settings_snapshot else "https://api.openai.com/v1"
+        )
+        self.custom_api_url.setPlaceholderText("https://api.openai.com/v1")
+        self.custom_api_url.setAccessibleName("Custom API base URL")
+        self.custom_api_url.editingFinished.connect(self._custom_base_url_changed)
+        custom_url_row.addWidget(self.custom_api_url, 1)
+        custom_layout.addLayout(custom_url_row)
+
+        custom_key_row = QHBoxLayout()
+        custom_key_row.addWidget(QLabel("API key"))
+        self.custom_api_key = QLineEdit()
+        self.custom_api_key.setEchoMode(QLineEdit.EchoMode.Password)
+        self.custom_api_key.setPlaceholderText("Paste your API key")
+        self.custom_api_key.setAccessibleName("Custom API key")
+        self.custom_api_key.editingFinished.connect(self._custom_key_changed)
+        custom_key_row.addWidget(self.custom_api_key, 1)
+        custom_layout.addLayout(custom_key_row)
+
+        custom_model_row = QHBoxLayout()
+        custom_model_row.addWidget(QLabel("Model ID"))
+        self.custom_model_edit = QLineEdit(settings_snapshot.custom_api_model if settings_snapshot else "")
+        self.custom_model_edit.setPlaceholderText("for example gpt-4o-mini or deepseek-chat")
+        self.custom_model_edit.setAccessibleName("Custom API model identifier")
+        self.custom_model_edit.editingFinished.connect(self._custom_model_entered)
+        custom_model_row.addWidget(self.custom_model_edit, 1)
+        self.refresh_custom_button = QPushButton("Refresh")
+        self.refresh_custom_button.setObjectName("Subtle")
+        self.refresh_custom_button.setToolTip("Load the model list from this API")
+        self.refresh_custom_button.clicked.connect(self.refresh_provider_models)
+        custom_model_row.addWidget(self.refresh_custom_button)
+        custom_layout.addLayout(custom_model_row)
+
+        # The key lives in the OS credential vault when available; otherwise it stays in memory.
+        vault_available = secret_store.is_persistent_storage_available()
+        stored_key = secret_store.load_api_key() if vault_available else ""
+        self._custom_api_key = stored_key
+        if stored_key:
+            self.custom_api_key.setText(stored_key)
+        self.custom_remember_check = QCheckBox("Remember key in the system credential vault")
+        self.custom_remember_check.setChecked(bool(stored_key))
+        self.custom_remember_check.setEnabled(vault_available)
+        self.custom_remember_check.toggled.connect(self._custom_remember_toggled)
+        custom_layout.addWidget(self.custom_remember_check)
+
+        self.custom_consent_check = QCheckBox(
+            "Allow chat messages, tool results and workspace context to be sent to this endpoint"
+        )
+        self.custom_consent_check.setChecked(bool(settings_snapshot and settings_snapshot.custom_api_consent))
+        self.custom_consent_check.toggled.connect(self._custom_consent_toggled)
+        custom_layout.addWidget(self.custom_consent_check)
+
+        self.custom_help = QLabel(
+            "Works with any OpenAI-compatible Chat Completions API (OpenAI, OpenRouter, Groq, "
+            "DeepSeek, LM Studio, vLLM and similar). Remote endpoints must use https://."
+            + ("" if vault_available else
+               " The system credential vault is unavailable, so the key is kept only for this session.")
+        )
+        self.custom_help.setObjectName("Muted")
+        self.custom_help.setWordWrap(True)
+        custom_layout.addWidget(self.custom_help)
+        self.custom_controls.setVisible(self._chat_provider == "custom")
+        self.settings_layout.addWidget(self.custom_controls)
 
         project_card = QFrame()
         project_card.setObjectName("AssistantContext")
@@ -1112,6 +1186,11 @@ class AssistantPanel(QWidget, AssistantSessionMixin, AssistantProviderMixin, Ass
         settings = self.settings_store.settings
         self.wake_phrase.setText(settings.wake_phrase)
         self.ollama_url.setText(settings.ollama_base_url)
+        self.custom_api_url.setText(settings.custom_api_base_url)
+        self.custom_model_edit.setText(settings.custom_api_model)
+        self.custom_consent_check.blockSignals(True)
+        self.custom_consent_check.setChecked(settings.custom_api_consent)
+        self.custom_consent_check.blockSignals(False)
         provider_index = self.provider_combo.findData(settings.chat_provider)
         if provider_index >= 0 and provider_index != self.provider_combo.currentIndex():
             self.provider_combo.setCurrentIndex(provider_index)
