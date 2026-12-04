@@ -16,7 +16,13 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from transcriber.assistant.provider_ids import CUSTOM, OLLAMA, OPENCODE, is_direct_llm, provider_label
+from transcriber.assistant.provider_ids import (
+    CUSTOM,
+    OLLAMA,
+    OPENCODE,
+    is_direct_llm,
+    provider_label,
+)
 
 
 class PromptEditor(QPlainTextEdit):
