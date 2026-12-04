@@ -151,13 +151,24 @@ This page records microphone audio; it does **not** claim to perform continuous 
 3. Open **AI Assistant**, select the gear icon and enter **Assistant settings**. Under **Voice input**, set the **Activation keyword / phrase** and choose the **Vosk wake-word model** from the installed-model list.
 4. Use **Refresh** after installing a Vosk model. A local folder can also be selected with **Browse local…**. Only compatible registered Vosk models are listed automatically.
 5. Install and start [Ollama](https://ollama.com), then download a local chat model, for example `ollama pull qwen2.5:7b`.
-6. In **AI Assistant → Settings**, choose **Ollama · Local models**, keep the default URL `http://127.0.0.1:11434`, refresh the model list and connect. Select a Faster-Whisper model under **Voice input**; the Vosk model is used only for the activation phrase. Return to the conversation page and press the large **Start** control to launch the hands-free loop.
+6. In **AI Assistant → Settings**, choose **Ollama · Local models**. Keep `http://127.0.0.1:11434` when Ollama runs on the same computer, or enter the other computer's IP/hostname (for example, `192.168.1.50:11434`) to use a shared LAN server. Transcriber accepts either a full URL or a bare host/IP and defaults to Ollama's port `11434`. The remote Ollama host must be configured to listen on the LAN and its firewall must allow the connection; see [Connecting to Ollama on another computer](docs/OLLAMA_NETWORK.md). Refresh the model list and connect. Select a Faster-Whisper model under **Voice input**; the Vosk model is used only for the activation phrase. Return to the conversation page and press the large **Start** control to launch the hands-free loop.
 7. For ordinary one-shot voice commands, review-before-send remains the default unless automatic submission is enabled. The dedicated **Start voice chat** mode submits each turn automatically and resumes listening after the response. Use a short phrase supported by the chosen Vosk model; arbitrary names or unsupported languages are not guaranteed to be recognized.
 
 Vosk is the wake detector, not the command transcription model. The wake model and activation phrase are saved in Transcriber settings. Voice input remains off until explicitly enabled, and review-before-send remains the default.
 
 The **Prompt library** under **AI Assistant → Settings → Agent instructions** stores editable Markdown instructions. **Copy full prompt pack** copies the actual current contents, rather than only a folder path. For messages sent through Transcriber, the application reads the current coordinator, index and task-relevant specialist files and embeds their contents in requests to OpenCode or the local Ollama model; it does not rely on an external client independently opening Transcriber's AppData directory.
 
+
+### Custom API provider
+
+The third chat provider, **Custom API**, connects to a service implementing the
+OpenAI-compatible Chat Completions API. Open **AI Assistant → Settings → Custom API**
+and enter the server Base URL (for example, `http://192.168.1.50:8000/v1`), exact
+model ID and an optional Bearer token. Press **Connect** and send a message. The
+token is stored in the operating-system credential manager when available and is
+not written to the Transcriber settings file. Custom API uses `/v1/models` and
+`/v1/chat/completions`; Ollama-specific Agent tool calling is not available.
+See [Custom API setup](docs/CUSTOM_API.md).
 
 ### Local Ollama Agent tools
 

@@ -13,6 +13,7 @@ from transcriber.assistant.ollama_client import (
     OllamaCancelled,
     OllamaClient,
     OllamaError,
+    normalize_ollama_url_input,
 )
 from transcriber.assistant.openai_client import (
     OpenAICompatibleClient,
@@ -577,7 +578,11 @@ class AssistantProviderMixin:
             self.composer.set_status(consent_error, error=True)
             return
         try:
-            client = self._make_llm_client(self._active_llm_url_text())
+            current_url = self._active_llm_url_text()
+            if self._chat_provider == OLLAMA:
+                current_url = normalize_ollama_url_input(current_url)
+                self.ollama_url.setText(current_url)
+            client = self._make_llm_client(current_url)
         except ValueError as exc:
             self._set_llm_help(str(exc))
             self.composer.set_status(str(exc), error=True)
@@ -795,6 +800,9 @@ class AssistantProviderMixin:
             return
         try:
             current_url = self._active_llm_url_text()
+            if self._chat_provider == OLLAMA:
+                current_url = normalize_ollama_url_input(current_url)
+                self.ollama_url.setText(current_url)
             key_matches = getattr(self.ollama_client, "api_key", None) == (
                 self._custom_api_key if self._chat_provider == CUSTOM else None
             )

@@ -33,6 +33,8 @@ packaging==26.3
     # via huggingface-hub
 platformdirs==4.14.5
     # via transcriber-desktop (pyproject.toml)
+keyring>=25,<26
+    # via transcriber-desktop (pyproject.toml)
 pyside6==6.12.0
     # via transcriber-desktop (pyproject.toml)
 pyside6-addons==6.12.0

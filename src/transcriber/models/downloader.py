@@ -423,9 +423,15 @@ class ModelDownloader:
                     "Install Faster-Whisper with pip install 'transcriber-desktop[asr]'"
                 ) from exc
 
+            # Keep byte progress scoped to one file. tqdm callbacks can restart after
+            # transient HTTP retries, so adding every callback delta double-counts bytes.
+            completed_file_bytes = 0
+            active_file_progress = 0
+            current_file_size: int | None = None
+
             class ProgressTqdm(tqdm):
                 def update(self, n=1):
-                    nonlocal downloaded
+                    nonlocal downloaded, active_file_progress
                     if pause_event.is_set():
                         raise DownloadPaused("Download paused by user")
                     if stop_event.is_set():
@@ -433,7 +439,21 @@ class ModelDownloader:
                     if cancel_event.is_set():
                         raise DownloadCancelled("Download cancelled by user")
                     result = super().update(n)
-                    downloaded += max(0, int(n))
+                    # tqdm does not update its internal counter when disabled.
+                    # In that case, retain the callback-based count but cap it to this file.
+                    if self.disable:
+                        current_bytes = active_file_progress + max(0, int(n))
+                    else:
+                        current_bytes = max(0, int(self.n))
+                    file_limit = current_file_size
+                    if file_limit is None and self.total is not None:
+                        file_limit = int(self.total)
+                    if file_limit is not None:
+                        current_bytes = min(current_bytes, max(0, int(file_limit)))
+                    active_file_progress = max(active_file_progress, current_bytes)
+                    downloaded = completed_file_bytes + active_file_progress
+                    if total is not None:
+                        downloaded = min(downloaded, total)
                     emit("Downloading", total=total)
                     return result
 
@@ -446,6 +466,8 @@ class ModelDownloader:
                     raise DownloadStopped("Download stopped by user")
                 if cancel_event.is_set():
                     raise DownloadCancelled("Download cancelled by user")
+                current_file_size = size_by_name.get(filename)
+                active_file_progress = 0
                 hf_hub_download(
                     repo_id=repo_id,
                     filename=filename,
@@ -453,14 +475,21 @@ class ModelDownloader:
                     cache_dir=str(self.cache_dir),
                     local_dir=str(staging),
                     tqdm_class=ProgressTqdm,
+                    etag_timeout=30,
                 )
-                # Count completed local artefacts too: a cache hit does not
-                # generate network-byte callbacks but still completes work.
-                downloaded = sum(
-                    (staging / name).stat().st_size
-                    for name in chosen[:chosen.index(filename) + 1]
-                    if (staging / name).is_file()
-                )
+                completed_path = staging / filename
+                if not completed_path.is_file():
+                    raise OSError(f"Hugging Face did not create the expected model file: {filename}")
+                actual_file_size = completed_path.stat().st_size
+                expected_file_size = size_by_name.get(filename)
+                if expected_file_size is not None and actual_file_size != expected_file_size:
+                    # Do not present a misleading percentage when Hub metadata and
+                    # the bytes materialized on disk disagree.
+                    total = None
+                completed_file_bytes += actual_file_size
+                downloaded = completed_file_bytes
+                if total is not None and downloaded > total:
+                    total = None
                 emit("Downloading", total=total, message=f"Prepared {filename}")
             if pause_event.is_set():
                 raise DownloadPaused("Download paused before validation")
@@ -469,6 +498,10 @@ class ModelDownloader:
             if cancel_event.is_set():
                 raise DownloadCancelled("Download cancelled before validation")
 
+            # Once all files are present, use their measured sizes when Hub metadata
+            # did not provide a reliable aggregate size.
+            if total is None:
+                total = downloaded
             emit("Validating", total=total, message="Checking required model artefacts")
             installed_files = [
                 item.relative_to(staging).as_posix()

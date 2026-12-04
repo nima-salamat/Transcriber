@@ -30,6 +30,8 @@ Every download has a SQLite task ID, repository ID, exact pinned revision once i
 
 States include Queued, Inspecting, Downloading, Validating, Installing, Installed, Paused, Stopped, Cancelled and Failed.
 
+Hugging Face downloads use a 120-second default file-read timeout and a 30-second ETag/metadata timeout, instead of the library's 10-second defaults. Existing `HF_HUB_DOWNLOAD_TIMEOUT` and `HF_HUB_ETAG_TIMEOUT` environment overrides are respected. Per-file progress is calculated from the active transfer rather than summing retry callbacks, then reconciled against the actual completed files. If Hub size metadata is inaccurate, the UI switches to an indeterminate total until all downloaded file sizes can be measured.
+
 - **Pause** requests a stop at the next safe transfer boundary. It does not pretend that an active HTTP request can be suspended at an arbitrary byte.
 - **Resume** reruns the same logical task ID at the same pinned revision. The temporary staging directory is rebuilt, and `hf_hub_download` reuses reusable blobs/partial data in the shared Hugging Face cache.
 - **Stop** ends the current task while preserving the same logical task and the shared cache; the user can resume it later.
