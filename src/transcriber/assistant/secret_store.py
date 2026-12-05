@@ -20,16 +20,22 @@ def _keyring():
 
 
 def is_persistent_storage_available() -> bool:
-    """True only when a real (non-fail) keyring backend can persist secrets."""
+    """Return whether keyring selected a recommended, usable backend."""
     module = _keyring()
     if module is None:
         return False
     try:
         backend = module.get_keyring()
+        backend_module = type(backend).__module__.casefold()
+        priority = float(getattr(backend, "priority", 0))
     except Exception:
         return False
-    name = type(backend).__name__.casefold()
-    return "fail" not in name and "null" not in name
+
+    # The fallback classes are both named `Keyring`. Checking only the class
+    # name therefore mistakes keyring.backends.fail.Keyring for a real vault.
+    if backend_module.startswith(("keyring.backends.fail", "keyring.backends.null")):
+        return False
+    return priority >= 1
 
 
 def load_api_key() -> str:
@@ -42,13 +48,19 @@ def load_api_key() -> str:
 
 
 def save_api_key(api_key: str) -> bool:
-    if not is_persistent_storage_available():
+    value = str(api_key)
+    if not value or not is_persistent_storage_available():
+        return False
+    module = _keyring()
+    if module is None:
         return False
     try:
-        _keyring().set_password(_SERVICE, _ACCOUNT, str(api_key))
+        module.set_password(_SERVICE, _ACCOUNT, value)
+        # A successful set call alone is not enough: verify the exact secret
+        # can be read back before the UI confirms that it was remembered.
+        return module.get_password(_SERVICE, _ACCOUNT) == value
     except Exception:
         return False
-    return True
 
 
 def delete_api_key() -> None:

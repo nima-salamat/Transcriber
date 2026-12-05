@@ -89,6 +89,9 @@ class AssistantProviderMixin:
         if self.custom_remember_check.isChecked():
             if new_key:
                 if not secret_store.save_api_key(new_key):
+                    self.custom_remember_check.blockSignals(True)
+                    self.custom_remember_check.setChecked(False)
+                    self.custom_remember_check.blockSignals(False)
                     self._set_llm_help(
                         "The system credential vault could not save the key; it stays in memory only."
                     )
@@ -117,13 +120,23 @@ class AssistantProviderMixin:
 
     def _custom_remember_toggled(self, checked: bool):
         if checked:
-            if self._custom_api_key and not secret_store.save_api_key(self._custom_api_key):
+            api_key = self.custom_api_key.text().strip() or self._custom_api_key
+            if not api_key:
+                # The user may opt in before pasting a key. The save is attempted
+                # as soon as editingFinished supplies a non-empty key.
+                self._set_llm_help(
+                    "Enter your API key first. Transcriber will save it to the system credential vault when you leave the field."
+                )
+                return
+            if not secret_store.save_api_key(api_key):
                 self.custom_remember_check.blockSignals(True)
                 self.custom_remember_check.setChecked(False)
                 self.custom_remember_check.blockSignals(False)
                 self._set_llm_help(
-                    "The system credential vault is unavailable, so the key is kept only for this session."
+                    "The system credential vault could not save the key; it stays in memory only."
                 )
+            else:
+                self._custom_api_key = api_key
         else:
             secret_store.delete_api_key()
 

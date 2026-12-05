@@ -5,7 +5,7 @@ from pathlib import Path
 import struct
 import sys
 
-from PyInstaller.utils.hooks import collect_data_files, collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_entry_point, collect_submodules
 from PySide6.QtCore import QBuffer, QIODevice, QRectF
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtSvg import QSvgRenderer
@@ -80,7 +80,13 @@ _write_icon_from_svg(
 # automatically, so collect it alongside Transcriber's own static assets.
 datas = collect_data_files("transcriber")
 datas += collect_data_files("faster_whisper")
-hiddenimports = collect_submodules("transcriber") + collect_submodules("keyring")
+keyring_datas, keyring_hiddenimports = collect_entry_point("keyring.backends")
+datas += keyring_datas
+hiddenimports = (
+    collect_submodules("transcriber")
+    + collect_submodules("keyring")
+    + keyring_hiddenimports
+)
 
 a = Analysis(
     [str(SOURCE / "transcriber" / "__main__.py")],

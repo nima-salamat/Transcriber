@@ -914,3 +914,34 @@ def test_opencode_tool_completion_starts_the_next_thinking_card_immediately(
     assert panel.conversation_view._widgets[-1] is widget
     assert widget.thinking_body.toPlainText() == "Inspecting the result."
     assert widget.body.toPlainText() == "The next step is complete."
+
+
+
+def test_remember_key_checkbox_is_clickable_before_a_key_is_entered(
+    qtbot, tmp_path, monkeypatch
+):
+    from transcriber.assistant import secret_store
+
+    monkeypatch.setattr(secret_store, "is_persistent_storage_available", lambda: False)
+    monkeypatch.setattr(secret_store, "load_api_key", lambda: "")
+    monkeypatch.setattr(secret_store, "save_api_key", lambda _key: False)
+
+    app = QApplication.instance() or QApplication([])
+    assert app is not None
+    paths = SimpleNamespace(config=tmp_path, models=tmp_path)
+    panel = make_assistant_panel(paths, QThreadPool())
+    qtbot.addWidget(panel)
+    panel._chat_provider = "custom"
+
+    assert panel.custom_remember_check.isEnabled()
+    assert not panel.custom_remember_check.isChecked()
+
+    # With no key yet, this is a pending preference rather than a failed save.
+    panel.custom_remember_check.click()
+    assert panel.custom_remember_check.isChecked()
+
+    # Once a key is entered, a failed vault write must be reflected honestly.
+    panel.custom_api_key.setText("test-api-key")
+    panel._custom_key_changed()
+    assert not panel.custom_remember_check.isChecked()
+    assert "credential vault" in panel.custom_help.text().casefold()

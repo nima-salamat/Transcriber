@@ -501,7 +501,14 @@ class AssistantPanel(QWidget, AssistantSessionMixin, AssistantProviderMixin, Ass
             self.custom_api_key.setText(stored_key)
         self.custom_remember_check = QCheckBox("Remember key in the system credential vault")
         self.custom_remember_check.setChecked(bool(stored_key))
-        self.custom_remember_check.setEnabled(vault_available)
+        # Keep this option interactive before a key has been entered. The
+        # provider handler validates persistence once a non-empty key exists.
+        self.custom_remember_check.setEnabled(True)
+        self.custom_remember_check.setToolTip(
+            "Save the Custom API key in the operating-system credential vault."
+            if vault_available else
+            "Credential storage is currently unavailable. The key can only be kept for this session."
+        )
         self.custom_remember_check.toggled.connect(self._custom_remember_toggled)
         custom_layout.addWidget(self.custom_remember_check)
 
